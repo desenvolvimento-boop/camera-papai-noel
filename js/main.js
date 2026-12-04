@@ -450,6 +450,12 @@ function render(now) {
   debugState.nose = primary?.nose || null;
   debugState.anchor = primary?.anchor || null;
   debugState.hat = primary?.hat || null;
+  debugState.mustache = primary?.mustache || null;
+  debugState.hairline = primary?.hairline || null;
+  debugState.lip = primary?.lip || null;
+  debugState.chin = primary?.chin || null;
+  debugState.video = { w: video.videoWidth || 0, h: video.videoHeight || 0 };
+  debugState.cover = { ...cover };
   debugState.usedPose = Boolean(primary?.usedPose);
 
   snow.update(dt);

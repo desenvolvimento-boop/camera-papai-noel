@@ -2,7 +2,7 @@ import { add, clamp, dist, dot, lerp, mid, mul, sub, unit } from "./geom.js";
 import { drawMesh, meshTriangles } from "./warp.js";
 
 export const FACE_IDS = [
-  0, 1, 9, 10, 13, 14, 17, 33, 58, 61, 132, 136, 148, 149, 150, 151, 152,
+  0, 1, 2, 9, 10, 13, 14, 17, 33, 58, 61, 132, 136, 148, 149, 150, 151, 152,
   172, 176, 234, 263, 288, 291, 361, 365, 377, 378, 379, 397, 400, 454,
 ];
 
@@ -368,8 +368,9 @@ function beardPoints(face, frame) {
   const { across, down, faceW, faceH, yaw } = frame;
   const narrow = 0.62 + 0.38 * Math.cos(Math.abs(yaw) * 1.15);
   const open = face[13] && face[14] ? dist(face[13], face[14]) / faceH : 0;
-  const topL = add(mouthL, add(mul(across, -faceW * 0.2 * narrow), mul(down, faceH * 0.02)));
-  const topR = add(mouthR, add(mul(across, faceW * 0.2 * narrow), mul(down, faceH * 0.02)));
+  // Sideburns start on the cheeks, beside the mouth, not down on the chin.
+  const topL = add(lerp(cheekL, mouthL, 0.28), mul(across, -faceW * 0.05 * narrow));
+  const topR = add(lerp(cheekR, mouthR, 0.28), mul(across, faceW * 0.05 * narrow));
   const pts = [];
   for (let row = 0; row < BEARD_ROWS; row += 1) {
     const v = row / (BEARD_ROWS - 1);
@@ -416,18 +417,20 @@ function drawBeard(ctx, face, frame) {
 function drawMustache(ctx, face, frame) {
   const [mouthL, mouthR] = ordered(face[61], face[291]);
   const lip = face[13] || face[0];
-  if (!mouthL || !mouthR || !lip) return;
-  const { across, down, faceW, faceH, roll } = frame;
+  const noseBase = face[2];
+  if (!mouthL || !mouthR || !lip) return null;
+  const { faceW, roll } = frame;
   const mouthW = dist(mouthL, mouthR);
-  const width = Math.max(mouthW * 1.65, faceW * 0.58);
+  const width = Math.max(mouthW * 1.7, faceW * 0.62);
   const height = width * (look.mustache.height / look.mustache.width);
-  const anchor = add(lip, mul(down, faceH * 0.11));
+  // Under the nose, on the upper lip. No extra drop toward the chin.
+  const anchor = noseBase ? lerp(noseBase, lip, 0.45) : lip;
   ctx.save();
   ctx.translate(anchor.x, anchor.y);
   ctx.rotate(roll);
-  ctx.drawImage(look.mustache, -width / 2, -height * 0.46, width, height);
+  ctx.drawImage(look.mustache, -width / 2, -height * 0.38, width, height);
   ctx.restore();
-  void across;
+  return anchor;
 }
 
 function drawHat(ctx, face, frame) {
@@ -435,14 +438,18 @@ function drawHat(ctx, face, frame) {
   const brow = face[9] || frame.eyeMid;
   if (!hairline || !brow) return null;
   const { x: ax, y: ay } = look.meta.hatAnchor;
-  const hatW = frame.faceW * 1.16;
+  // Wide enough to cover the skull, not just the cheeks.
+  const hatW = frame.faceW * 1.52;
   const hatH = hatW * (look.hat.height / look.hat.width);
-  const brimBottom = 0.97;
-  const furBottomY = frame.eyeMid.y - frame.faceH * 0.035;
+  const brimBottom = 0.96;
+  // Bottom of the fur sits on the hairline, above the forehead.
+  const brimPoint = add(hairline, mul(frame.up, frame.faceH * 0.02));
+  const furBottomY = brimPoint.y;
   const anchor = {
-    x: lerp(hairline, brow, 0.5).x + frame.eyeDir.x * frame.yaw * frame.faceW * 0.06,
+    x: brimPoint.x + frame.eyeDir.x * frame.yaw * frame.faceW * 0.05,
     y: furBottomY - (brimBottom - ay) * hatH,
   };
+  void brow;
   const narrow = clamp(Math.cos(frame.yaw * 1.05), 0.58, 1);
 
   ctx.save();
@@ -468,11 +475,15 @@ export function drawPerson(ctx, face, pose, bounds) {
   const torso = resolveTorso(face, pose, bounds);
   if (torso) drawSuit(ctx, torso, light);
   drawBeard(ctx, face, frame);
-  drawMustache(ctx, face, frame);
+  const mustache = drawMustache(ctx, face, frame);
   const hat = drawHat(ctx, face, frame);
   return {
     anchor: hat?.anchor || face[10],
     hat,
+    mustache,
+    hairline: face[10],
+    lip: face[13],
+    chin: face[152],
     nose: face[1] || face[10],
     usedPose: Boolean(torso?.usedPose),
   };
