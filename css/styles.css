@@ -1,0 +1,286 @@
+:root {
+  color-scheme: dark;
+  --cream: #fff6ea;
+  --ink: #3a1218;
+  --red: #b11226;
+  --gold: #f0c14d;
+}
+
+* { box-sizing: border-box; }
+
+[hidden] { display: none !important; }
+
+html, body { margin: 0; min-height: 100%; }
+
+body {
+  font-family: Outfit, "Segoe UI", sans-serif;
+  color: var(--cream);
+  background:
+    radial-gradient(900px 480px at 8% -10%, rgba(214, 48, 72, 0.42), transparent 58%),
+    radial-gradient(720px 520px at 110% 90%, rgba(16, 92, 68, 0.5), transparent 55%),
+    #2a1016;
+}
+
+button, input { font: inherit; }
+
+::selection { background: var(--gold); color: #3a0d12; }
+
+.sky {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.sky i {
+  position: absolute;
+  top: -16px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.82);
+  animation: fall linear infinite;
+}
+
+.sky i:nth-child(odd) { width: 4px; height: 4px; opacity: 0.6; }
+.sky i:nth-child(1) { left: 6%; animation-duration: 12s; animation-delay: -2s; }
+.sky i:nth-child(2) { left: 14%; animation-duration: 9s; animation-delay: -6s; width: 8px; height: 8px; }
+.sky i:nth-child(3) { left: 27%; animation-duration: 14s; animation-delay: -1s; }
+.sky i:nth-child(4) { left: 38%; animation-duration: 10s; animation-delay: -8s; }
+.sky i:nth-child(5) { left: 49%; animation-duration: 13s; animation-delay: -4s; width: 7px; height: 7px; }
+.sky i:nth-child(6) { left: 61%; animation-duration: 8.5s; animation-delay: -3s; }
+.sky i:nth-child(7) { left: 73%; animation-duration: 15s; animation-delay: -9s; }
+.sky i:nth-child(8) { left: 82%; animation-duration: 11s; animation-delay: -5s; width: 5px; height: 5px; }
+.sky i:nth-child(9) { left: 91%; animation-duration: 9.5s; animation-delay: -7s; }
+.sky i:nth-child(10) { left: 20%; animation-duration: 16s; animation-delay: -11s; }
+
+@keyframes fall {
+  to { transform: translateY(108vh); }
+}
+
+.intro, .live { position: relative; z-index: 1; }
+
+.intro {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 28px 16px;
+}
+
+.card {
+  width: min(460px, 100%);
+  background: #fff8f0;
+  color: var(--ink);
+  border-radius: 28px;
+  padding: 1.4rem 1.4rem 1.25rem;
+  text-align: center;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+}
+
+.hero-art {
+  width: 168px;
+  height: auto;
+  display: block;
+  margin: 0 auto 0.15rem;
+}
+
+h1 {
+  font-family: "Mountains of Christmas", Palatino, "Palatino Linotype", serif;
+  font-size: clamp(2.5rem, 8vw, 3.4rem);
+  line-height: 0.92;
+  color: #8f1020;
+  margin: 0 0 0.7rem;
+}
+
+.lead {
+  margin: 0;
+  line-height: 1.45;
+  color: #5c3036;
+}
+
+.chips {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  justify-content: center;
+  padding: 0;
+  margin: 1rem 0 1.1rem;
+}
+
+.chips li {
+  background: #fde7d2;
+  color: #7a1c24;
+  border-radius: 999px;
+  padding: 0.32rem 0.72rem;
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+button {
+  border: 0;
+  cursor: pointer;
+  border-radius: 999px;
+  padding: 0.85rem 1.25rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  touch-action: manipulation;
+}
+
+button:focus-visible {
+  outline: 3px solid var(--gold);
+  outline-offset: 3px;
+}
+
+#start, #photo {
+  color: white;
+  background: linear-gradient(180deg, #ef4454 0%, #b11226 100%);
+  box-shadow: 0 7px 0 #6e0b16, 0 12px 24px rgba(80, 8, 16, 0.25);
+}
+
+#start:hover, #photo:hover { transform: translateY(-1px); }
+
+#start:active, #photo:active {
+  transform: translateY(3px);
+  box-shadow: 0 3px 0 #6e0b16, 0 8px 16px rgba(80, 8, 16, 0.2);
+}
+
+#start { width: 100%; min-height: 52px; }
+
+button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+  transform: none;
+  box-shadow: none;
+}
+
+.note, .error {
+  margin: 0.85rem 0 0;
+  font-size: 0.92rem;
+  line-height: 1.4;
+}
+
+.note { color: #7a4a42; }
+
+.error {
+  background: #fde8e4;
+  color: #8a1c1c;
+  border-radius: 12px;
+  padding: 0.7rem 0.8rem;
+}
+
+.privacy {
+  margin: 0.7rem 0 0;
+  color: #8d625c;
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+
+.live {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 16px 28px;
+}
+
+.brand {
+  font-family: "Mountains of Christmas", Palatino, "Palatino Linotype", serif;
+  font-size: clamp(2rem, 5vw, 2.8rem);
+  margin: 4px 0 0;
+  text-shadow: 0 2px 0 rgba(0, 0, 0, 0.28);
+}
+
+.stage {
+  position: relative;
+  width: min(1100px, calc(100vw - 32px), calc((100dvh - 210px) * var(--ar, 1.333)));
+  aspect-ratio: var(--ar, 1.333);
+  border-radius: 22px;
+  overflow: hidden;
+  background: #1a0a0e;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+}
+
+.stage canvas, .stage video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.stage video { opacity: 0; pointer-events: none; }
+
+.status {
+  position: absolute;
+  z-index: 2;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 28px);
+  margin: 0;
+  text-align: center;
+  background: rgba(42, 8, 14, 0.78);
+  color: var(--cream);
+  border-radius: 999px;
+  padding: 0.55rem 0.85rem;
+  font-size: 0.95rem;
+  line-height: 1.35;
+}
+
+.flash {
+  position: absolute;
+  inset: 0;
+  background: white;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.flash.go { animation: shutter 280ms ease-out; }
+
+@keyframes shutter {
+  from { opacity: 0.85; }
+  to { opacity: 0; }
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: center;
+}
+
+.ghost {
+  color: var(--cream);
+  background: transparent;
+  border: 1.5px solid rgba(255, 246, 234, 0.55);
+  min-height: 48px;
+}
+
+.ghost:hover { background: rgba(255, 246, 234, 0.08); }
+
+.toast {
+  margin: 0;
+  background: rgba(255, 246, 234, 0.95);
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 0.45rem 0.85rem;
+  font-weight: 600;
+}
+
+@media (max-width: 640px) {
+  .actions { width: min(460px, 100%); }
+  .actions button { flex: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sky i, .flash.go { animation: none; }
+  #start:hover, #photo:hover, #start:active, #photo:active { transform: none; }
+}

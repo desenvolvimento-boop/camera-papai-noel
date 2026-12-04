@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#2a1016" />
+    <meta
+      name="description"
+      content="Câmera Papai Noel transforma quem aparece na webcam em Papai Noel, no próprio navegador."
+    />
+    <title>Câmera Papai Noel</title>
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Mountains+of+Christmas:wght@700&family=Outfit:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="css/styles.css" />
+  </head>
+  <body>
+    <div class="sky" aria-hidden="true">
+      <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+    </div>
+
+    <section id="intro" class="intro">
+      <div class="card">
+        <svg class="hero-art" viewBox="0 0 220 148" aria-hidden="true">
+          <ellipse cx="96" cy="112" rx="62" ry="14" fill="#fff" />
+          <path
+            d="M42 108c2-30 24-62 62-76 16 12 34 32 46 54 6 14 2 24-8 26-24-6-64-4-100-4z"
+            fill="#d0122d"
+          />
+          <path
+            d="M104 38c16 8 30 22 40 42"
+            fill="none"
+            stroke="rgba(255,255,255,0.4)"
+            stroke-width="7"
+            stroke-linecap="round"
+          />
+          <circle cx="158" cy="34" r="16" fill="#fff" />
+          <path
+            d="M52 122c12 20 38 32 74 24 24-6 46-8 62-16-18 18-46 26-78 22-30-3-54-14-58-30z"
+            fill="#fff"
+          />
+          <path
+            d="M78 128c8 6 22 8 34 4"
+            fill="none"
+            stroke="#e7e0d6"
+            stroke-width="3"
+            stroke-linecap="round"
+          />
+        </svg>
+        <h1>Hoje você é<br />o Papai Noel</h1>
+        <p class="lead">
+          A câmera veste quem aparecer: gorro, barba branca e roupa vermelha,
+          acompanhando o movimento da cabeça e do corpo.
+        </p>
+        <ul class="chips">
+          <li>Gorro</li>
+          <li>Barba</li>
+          <li>Roupa vermelha</li>
+        </ul>
+        <button id="start" type="button">Ligar câmera</button>
+        <p id="model-note" class="note">Carregando o efeito…</p>
+        <p id="error" class="error" role="alert" hidden></p>
+        <p class="privacy">A imagem fica só neste navegador. Nada é enviado a um servidor.</p>
+      </div>
+    </section>
+
+    <section id="live" class="live" hidden>
+      <h1 class="brand">Câmera Papai Noel</h1>
+      <div id="stage" class="stage">
+        <video id="video" playsinline muted autoplay></video>
+        <canvas id="output" aria-label="Câmera com o efeito de Papai Noel"></canvas>
+        <p id="status" class="status" role="status" hidden></p>
+        <div id="flash" class="flash" aria-hidden="true"></div>
+      </div>
+      <div class="actions">
+        <button id="photo" type="button" disabled>
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M9 4.2 10.3 6h3.4L15 4.2H18a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6.2a2 2 0 0 1 2-2h3zm3 12.1a3.3 3.3 0 1 0 0-6.6 3.3 3.3 0 0 0 0 6.6z"
+            />
+          </svg>
+          Tirar foto
+        </button>
+        <button id="stop" type="button" class="ghost">Desligar câmera</button>
+      </div>
+      <p id="toast" class="toast" role="status" hidden>Foto baixada.</p>
+    </section>
+
+    <noscript>
+      <p style="padding: 1rem">Ative o JavaScript para usar a Câmera Papai Noel.</p>
+    </noscript>
+    <script type="module" src="js/main.js"></script>
+  </body>
+</html>
