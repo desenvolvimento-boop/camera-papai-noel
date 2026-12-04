@@ -180,30 +180,24 @@ button:disabled {
   line-height: 1.4;
 }
 
-.live {
-  min-height: 100dvh;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 14px;
-  padding: 10px 16px 28px;
-}
+body:has(#live:not([hidden])) { overflow: hidden; }
 
-.brand {
-  font-family: "Mountains of Christmas", Palatino, "Palatino Linotype", serif;
-  font-size: clamp(2rem, 5vw, 2.8rem);
-  margin: 4px 0 0;
-  text-shadow: 0 2px 0 rgba(0, 0, 0, 0.28);
+.live {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  margin: 0;
+  padding: 0;
 }
 
 .stage {
-  position: relative;
-  width: min(1100px, calc(100vw - 32px), calc((100dvh - 210px) * var(--ar, 1.333)));
-  aspect-ratio: var(--ar, 1.333);
-  border-radius: 22px;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   overflow: hidden;
-  background: #1a0a0e;
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+  background: #111;
+  border-radius: 0;
 }
 
 .stage canvas, .stage video {
@@ -218,8 +212,8 @@ button:disabled {
 
 .status {
   position: absolute;
-  z-index: 2;
-  top: 14px;
+  z-index: 4;
+  top: max(72px, calc(env(safe-area-inset-top) + 64px));
   left: 50%;
   transform: translateX(-50%);
   width: max-content;
@@ -250,34 +244,48 @@ button:disabled {
   to { opacity: 0; }
 }
 
-.actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  justify-content: center;
+.float {
+  position: absolute;
+  z-index: 5;
+  min-height: 46px;
+  backdrop-filter: blur(12px);
 }
 
-.ghost {
-  color: var(--cream);
-  background: transparent;
-  border: 1.5px solid rgba(255, 246, 234, 0.55);
-  min-height: 48px;
+.back {
+  top: max(14px, env(safe-area-inset-top));
+  left: max(14px, env(safe-area-inset-left));
+  color: #fff6ea;
+  background: rgba(18, 8, 10, 0.5);
+  border: 1px solid rgba(255, 246, 234, 0.4);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
 }
 
-.ghost:hover { background: rgba(255, 246, 234, 0.08); }
+.back:hover { background: rgba(18, 8, 10, 0.68); }
+
+#live #photo {
+  left: 50%;
+  bottom: max(18px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  background: rgba(177, 18, 38, 0.94);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+}
+
+#live #photo:disabled { transform: translateX(-50%); opacity: 0.55; }
+#live #photo:hover { transform: translateX(-50%) translateY(-1px); }
+#live #photo:active { transform: translateX(-50%) translateY(2px); box-shadow: 0 6px 16px rgba(0, 0, 0, 0.3); }
 
 .toast {
+  position: absolute;
+  z-index: 5;
+  left: 50%;
+  bottom: max(76px, calc(env(safe-area-inset-bottom) + 68px));
+  transform: translateX(-50%);
   margin: 0;
   background: rgba(255, 246, 234, 0.95);
   color: var(--ink);
   border-radius: 999px;
   padding: 0.45rem 0.85rem;
   font-weight: 600;
-}
-
-@media (max-width: 640px) {
-  .actions { width: min(460px, 100%); }
-  .actions button { flex: 1; }
 }
 
 @media (prefers-reduced-motion: reduce) {

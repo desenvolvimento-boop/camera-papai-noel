@@ -1,4 +1,5 @@
 import { add, clamp, dist, dot, lerp, mid, mul, sub, unit } from "./geom.js";
+import { drawMesh, meshTriangles } from "./warp.js";
 
 export const FACE_IDS = [
   0, 1, 9, 10, 13, 14, 17, 33, 58, 61, 132, 136, 148, 149, 150, 151, 152,
@@ -7,132 +8,96 @@ export const FACE_IDS = [
 
 export const POSE_IDS = [0, 11, 12, 13, 14, 15, 16, 23, 24];
 
-const RED = "#d0122d";
-const RED_DARK = "#8e0c1c";
-const FUR = "#fffdf8";
-const FUR_SHADOW = "#e4dcd2";
-const BELT = "#161616";
-const GOLD = "#f0c14d";
-const GOLD_DARK = "#b8860b";
+const BEARD_COLS = 4;
+const BEARD_ROWS = 5;
 
-function reliable(p) {
-  if (!p) return false;
-  return (p.visibility ?? 1) >= 0.4 && (p.presence ?? 1) >= 0.4;
+let look = null;
+
+function loadImage(url) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error(url));
+    image.src = url;
+  });
 }
 
-function traceRoundRect(ctx, x, y, w, h, r) {
-  const rr = Math.max(0, Math.min(r, w / 2, h / 2));
-  ctx.beginPath();
-  ctx.moveTo(x + rr, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rr);
-  ctx.arcTo(x + w, y + h, x, y + h, rr);
-  ctx.arcTo(x, y + h, x, y, rr);
-  ctx.arcTo(x, y, x + w, y, rr);
-  ctx.closePath();
-}
-
-function drawTaper(ctx, a, b, w0, w1, color) {
-  const d = unit(sub(b, a));
-  const n = { x: -d.y, y: d.x };
-  ctx.beginPath();
-  ctx.moveTo(a.x + n.x * w0 * 0.5, a.y + n.y * w0 * 0.5);
-  ctx.lineTo(b.x + n.x * w1 * 0.5, b.y + n.y * w1 * 0.5);
-  ctx.lineTo(b.x - n.x * w1 * 0.5, b.y - n.y * w1 * 0.5);
-  ctx.lineTo(a.x - n.x * w0 * 0.5, a.y - n.y * w0 * 0.5);
-  ctx.closePath();
-  ctx.fillStyle = color;
-  ctx.fill();
-}
-
-function drawCuff(ctx, from, to, width) {
-  const dir = unit(sub(to, from));
-  const ang = Math.atan2(dir.y, dir.x);
-  ctx.save();
-  ctx.translate(to.x + dir.x * width * 0.05, to.y + dir.y * width * 0.05);
-  ctx.rotate(ang);
-  const g = ctx.createLinearGradient(0, -width, 0, width);
-  g.addColorStop(0, "#ffffff");
-  g.addColorStop(1, FUR_SHADOW);
-  ctx.fillStyle = g;
-  ctx.beginPath();
-  ctx.ellipse(0, 0, width * 0.38, width * 0.62, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = FUR;
-  for (const k of [-0.62, 0, 0.62]) {
-    ctx.beginPath();
-    ctx.arc(width * 0.05, k * width * 0.42, width * 0.24, 0, Math.PI * 2);
-    ctx.fill();
+function gridSrc(image, cols, rows) {
+  const pts = [];
+  for (let row = 0; row < rows; row += 1) {
+    for (let col = 0; col < cols; col += 1) {
+      pts.push({
+        x: (col / (cols - 1)) * image.width,
+        y: (row / (rows - 1)) * image.height,
+      });
+    }
   }
-  ctx.restore();
+  return pts;
 }
 
-function drawSleeve(ctx, shoulder, elbow, wrist, width, outward) {
-  const hint = wrist || elbow;
-  let dir = hint ? unit(sub(hint, shoulder)) : outward;
-  if (dot(dir, outward) < 0.2) dir = unit(add(mul(dir, 0.35), mul(outward, 0.85)));
-  else dir = unit(add(dir, mul(outward, 0.4)));
-  const length = Math.max(hint ? dist(shoulder, hint) : 0, width * 2.8);
-  const elbowP = add(shoulder, mul(dir, length * 0.58));
-  const wristP = add(shoulder, mul(dir, length));
-  drawTaper(ctx, shoulder, elbowP, width, width * 0.8, "#c11228");
-  drawTaper(ctx, elbowP, wristP, width * 0.76, width * 0.64, RED_DARK);
-  drawCuff(ctx, elbowP, wristP, width * 0.95);
+export function loadLook() {
+  return Promise.all([
+    fetch("assets/meta.json").then((response) => response.json()),
+    loadImage("assets/hat.png"),
+    loadImage("assets/beard.png"),
+    loadImage("assets/mustache.png"),
+    loadImage("assets/buckle.png"),
+    loadImage("assets/fur-tuft.png"),
+    loadImage("assets/velvet.jpg"),
+    loadImage("assets/fur.jpg"),
+  ]).then(([meta, hat, beard, mustache, buckle, tuft, velvet, fur]) => {
+    look = {
+      meta,
+      hat,
+      beard,
+      mustache,
+      buckle,
+      tuft,
+      velvet,
+      fur,
+      beardSrc: gridSrc(beard, BEARD_COLS, BEARD_ROWS),
+      beardTris: meshTriangles(BEARD_COLS, BEARD_ROWS),
+    };
+    return look;
+  });
 }
 
-function drawFurAlong(ctx, points, radius) {
-  if (!points || points.length < 2 || radius < 1) return;
-  ctx.save();
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-  ctx.strokeStyle = FUR_SHADOW;
-  ctx.lineWidth = radius * 2.15;
-  ctx.beginPath();
-  ctx.moveTo(points[0].x, points[0].y);
-  for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
-  ctx.stroke();
-  ctx.fillStyle = FUR;
-    const step = Math.max(radius * 0.7, 4);
-  const dense = [];
-  for (let i = 0; i < points.length - 1; i++) {
-    const a = points[i];
-    const b = points[i + 1];
-    const n = Math.max(1, Math.round(dist(a, b) / step));
-    for (let k = 0; k < n; k++) dense.push(lerp(a, b, k / n));
-  }
-  dense.push(points[points.length - 1]);
-  for (let i = 0; i < dense.length; i++) {
-    const p = dense[i];
-    const wobble = radius * (0.98 + 0.22 * Math.sin(i * 1.7));
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, wobble, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.fillStyle = "rgba(255,255,255,0.8)";
-  for (let i = 0; i < dense.length; i += 2) {
-    const p = dense[i];
-    ctx.beginPath();
-    ctx.arc(p.x - radius * 0.18, p.y - radius * 0.2, radius * 0.22, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
+function ordered(a, b) {
+  if (!a || !b) return [a, b];
+  return a.x <= b.x ? [a, b] : [b, a];
 }
 
 function faceFrame(face) {
   const forehead = face[10];
   const chin = face[152];
-  const cheekL = face[234];
-  const cheekR = face[454];
+  const [cheekL, cheekR] = ordered(face[234], face[454]);
   if (!forehead || !chin || !cheekL || !cheekR) return null;
   const down = unit(sub(chin, forehead));
-  const leftCheek = cheekL.x <= cheekR.x ? cheekL : cheekR;
-  const rightCheek = cheekL.x <= cheekR.x ? cheekR : cheekL;
-  const across = unit(sub(rightCheek, leftCheek));
+  const across = unit(sub(cheekR, cheekL));
+  const [eyeL, eyeR] = ordered(face[33], face[263]);
+  const roll = eyeL && eyeR ? Math.atan2(eyeR.y - eyeL.y, eyeR.x - eyeL.x) : 0;
+  const eyeMid = eyeL && eyeR ? mid(eyeL, eyeR) : forehead;
+  const eyeDir = { x: Math.cos(roll), y: Math.sin(roll) };
+  const nose = face[1] || forehead;
+  const faceW = dist(cheekL, cheekR) || 1;
+  const yaw = clamp(dot(sub(nose, eyeMid), eyeDir) / (faceW * 0.48), -1, 1);
   return {
     down,
     across,
-    faceW: dist(leftCheek, rightCheek),
-    faceH: dist(forehead, chin) || dist(leftCheek, rightCheek),
+    roll,
+    yaw,
+    eyeDir,
+    eyeMid,
+    nose,
+    faceW,
+    faceH: dist(forehead, chin) || faceW * 1.25,
+    up: { x: Math.sin(roll), y: -Math.cos(roll) },
   };
+}
+
+function reliable(point) {
+  if (!point) return false;
+  return (point.visibility ?? 1) >= 0.35 && (point.presence ?? 1) >= 0.35;
 }
 
 function resolveTorso(face, pose, bounds) {
@@ -140,31 +105,26 @@ function resolveTorso(face, pose, bounds) {
   if (!frame) return null;
   const { down, across, faceW, faceH } = frame;
   const chin = face[152];
-
   let ls = null;
   let rs = null;
   let usedPose = false;
   if (pose && reliable(pose[11]) && reliable(pose[12])) {
     const width = dist(pose[11], pose[12]);
     const shoulderMid = mid(pose[11], pose[12]);
-    const eyeY = face[33] && face[263] ? (face[33].y + face[263].y) / 2 : chin.y;
-    const belowFace = shoulderMid.y > eyeY;
-    const saneWidth = width > faceW * 0.85 && width < faceW * 4.2;
-    if (belowFace && saneWidth) {
+    const eyeY = frame.eyeMid.y;
+    if (shoulderMid.y > eyeY && width > faceW * 0.8 && width < faceW * 4.2) {
       ls = pose[11];
       rs = pose[12];
       usedPose = true;
     }
   }
-
   let elbowL = pose?.[13];
   let wristL = pose?.[15];
   let elbowR = pose?.[14];
   let wristR = pose?.[16];
-
   if (!ls || !rs) {
-    const neck = add(chin, mul(down, faceW * 0.48));
-    const half = faceW * 1.25;
+    const neck = add(chin, mul(down, faceW * 0.42));
+    const half = faceW * 1.15;
     ls = add(neck, mul(across, -half));
     rs = add(neck, mul(across, half));
     elbowL = null;
@@ -172,75 +132,53 @@ function resolveTorso(face, pose, bounds) {
     elbowR = null;
     wristR = null;
   } else if (ls.x > rs.x) {
-    const swapS = ls;
-    ls = rs;
-    rs = swapS;
-    const swapE = elbowL;
-    elbowL = elbowR;
-    elbowR = swapE;
-    const swapW = wristL;
-    wristL = wristR;
-    wristR = swapW;
+    [ls, rs] = [rs, ls];
+    [elbowL, elbowR] = [elbowR, elbowL];
+    [wristL, wristR] = [wristR, wristL];
   }
 
-  const shoulderSpan = dist(ls, rs);
-  const pad = shoulderSpan * 0.1;
-  const shoulderDir = unit(sub(rs, ls));
-  const ols = add(ls, mul(shoulderDir, -pad));
-  const ors = add(rs, mul(shoulderDir, pad));
-
+  const span = dist(ls, rs);
+  const dir = unit(sub(rs, ls));
+  const ols = add(ls, mul(dir, -span * 0.06));
+  const ors = add(rs, mul(dir, span * 0.06));
   let torsoDown = down;
-  let torsoLen = Math.max(faceH * 1.85, shoulderSpan * 1.25);
-  const hipsOk = pose && reliable(pose[23]) && reliable(pose[24]) && usedPose;
-  if (hipsOk) {
+  let length = Math.max(faceH * 1.7, span * 1.15);
+  if (usedPose && reliable(pose[23]) && reliable(pose[24])) {
     const hipMid = mid(pose[23], pose[24]);
-    const shoulderMid = mid(ls, rs);
-    const drop = dist(shoulderMid, hipMid);
-    if (drop > faceH * 0.45 && dot(sub(hipMid, shoulderMid), down) > 0) {
-      torsoDown = unit(sub(hipMid, shoulderMid));
-      torsoLen = drop * 1.12;
+    const drop = dist(mid(ls, rs), hipMid);
+    if (drop > faceH * 0.4 && dot(sub(hipMid, mid(ls, rs)), down) > 0) {
+      torsoDown = unit(sub(hipMid, mid(ls, rs)));
+      length = drop * 1.05;
     }
   }
-
-  const hemMid = add(mid(ols, ors), mul(torsoDown, torsoLen));
-  const hemHalf = shoulderSpan * 0.4;
-  let hemL = add(hemMid, mul(shoulderDir, -hemHalf));
-  let hemR = add(hemMid, mul(shoulderDir, hemHalf));
-
-  const limit = bounds.h * 0.8;
+  const hemMid = add(mid(ols, ors), mul(torsoDown, length));
+  const hemHalf = span * 0.42;
+  let hemL = add(hemMid, mul(dir, -hemHalf));
+  let hemR = add(hemMid, mul(dir, hemHalf));
+  const limit = bounds.h * 0.97;
   const clampEnd = (shoulder, hem) => {
     if (hem.y <= limit || hem.y === shoulder.y) return hem;
     const t = (limit - shoulder.y) / (hem.y - shoulder.y);
-    if (t <= 0.35 || t >= 1) return hem;
-    return lerp(shoulder, hem, t);
+    return t > 0.3 && t < 1 ? lerp(shoulder, hem, t) : hem;
   };
   hemL = clampEnd(ols, hemL);
   hemR = clampEnd(ors, hemR);
+  const collar = add(chin, mul(down, Math.min(faceH * 0.16, faceW * 0.18)));
+  const neckL = add(collar, mul(across, -faceW * 0.34));
+  const neckR = add(collar, mul(across, faceW * 0.34));
 
-  const collar = add(chin, mul(down, Math.min(faceH * 0.14, faceW * 0.16)));
-  const neckHalf = faceW * 0.42;
-  const neckL = add(collar, mul(across, -neckHalf));
-  const neckR = add(collar, mul(across, neckHalf));
-
-  const armWidth = clamp(shoulderSpan * 0.22, faceW * 0.28, faceW * 0.55);
-  const pickArm = (shoulder, elbow, wrist) => {
-    if (!usedPose || !reliable(elbow)) return { elbow: null, wrist: null };
-    if (dist(shoulder, elbow) > shoulderSpan * 1.6) return { elbow: null, wrist: null };
-    const wristOk = reliable(wrist) && dist(elbow, wrist) < shoulderSpan * 1.5;
+  const pick = (shoulder, elbow, wrist) => {
+    if (!usedPose || !reliable(elbow) || dist(shoulder, elbow) > span * 1.7) {
+      const outward = unit(sub(shoulder, mid(ls, rs)));
+      const hang = add(shoulder, add(mul(torsoDown, span * 0.62), mul(outward, span * 0.08)));
+      return { elbow: hang, wrist: add(hang, mul(torsoDown, span * 0.48)) };
+    }
+    const wristOk = reliable(wrist) && dist(elbow, wrist) < span * 1.6;
     return { elbow, wrist: wristOk ? wrist : null };
   };
-  const hang = (shoulder, sign) => {
-    const outward = mul(shoulderDir, sign);
-    const elbow = add(shoulder, add(mul(torsoDown, shoulderSpan * 0.5), mul(outward, shoulderSpan * 0.2)));
-    const wrist = add(elbow, add(mul(torsoDown, shoulderSpan * 0.42), mul(outward, shoulderSpan * 0.06)));
-    return { elbow, wrist };
-  };
-  let leftArm = pickArm(ls, elbowL, wristL);
-  let rightArm = pickArm(rs, elbowR, wristR);
-  if (!leftArm.elbow) leftArm = hang(ls, -1);
-  if (!rightArm.elbow) rightArm = hang(rs, 1);
 
   return {
+    frame,
     ls,
     rs,
     ols,
@@ -251,407 +189,291 @@ function resolveTorso(face, pose, bounds) {
     neckL,
     neckR,
     down: torsoDown,
-    across,
-    faceW,
-    faceH,
-    shoulderSpan,
-    torsoLen: dist(mid(ols, ors), mid(hemL, hemR)),
-    armWidth,
-    leftArm,
-    rightArm,
+    span,
+    leftArm: pick(ls, elbowL, wristL),
+    rightArm: pick(rs, elbowR, wristR),
     usedPose,
   };
 }
 
-function pathJacket(ctx, torso) {
-  const { ols, ors, hemL, hemR, neckL, neckR, collar } = torso;
+function polyPath(ctx, points) {
   ctx.beginPath();
-  ctx.moveTo(hemL.x, hemL.y);
-  ctx.lineTo(ols.x, ols.y);
-  ctx.quadraticCurveTo(neckL.x, neckL.y, collar.x, collar.y);
-  ctx.quadraticCurveTo(neckR.x, neckR.y, ors.x, ors.y);
-  ctx.lineTo(hemR.x, hemR.y);
-  const hem = mid(hemL, hemR);
-  const bow = dist(hemL, hemR) * 0.06;
-  ctx.quadraticCurveTo(hem.x + torso.down.x * bow, hem.y + torso.down.y * bow, hemL.x, hemL.y);
+  ctx.moveTo(points[0].x, points[0].y);
+  for (let i = 1; i < points.length; i += 1) ctx.lineTo(points[i].x, points[i].y);
   ctx.closePath();
 }
 
-function drawJacket(ctx, torso) {
-  const { ols, ors, hemL, hemR } = torso;
-  const top = mid(ols, ors);
-  const bottom = mid(hemL, hemR);
-  const grad = ctx.createLinearGradient(top.x, top.y, bottom.x, bottom.y);
-  grad.addColorStop(0, "#ef3d4d");
-  grad.addColorStop(0.45, RED);
-  grad.addColorStop(1, "#6e0a16");
+function boundsOf(points, pad = 8) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const point of points) {
+    minX = Math.min(minX, point.x);
+    minY = Math.min(minY, point.y);
+    maxX = Math.max(maxX, point.x);
+    maxY = Math.max(maxY, point.y);
+  }
+  return { x: minX - pad, y: minY - pad, w: maxX - minX + pad * 2, h: maxY - minY + pad * 2 };
+}
 
+function fillVelvet(ctx, points, light) {
+  if (!look || points.length < 3) return;
+  const box = boundsOf(points, 12);
   ctx.save();
-  pathJacket(ctx, torso);
-  ctx.fillStyle = grad;
-  ctx.fill();
+  polyPath(ctx, points);
   ctx.clip();
-  ctx.globalAlpha = 0.16;
-  ctx.fillStyle = "#fff";
-  ctx.beginPath();
-  ctx.ellipse(top.x - torso.faceW * 0.15, top.y + torso.faceH * 0.35, torso.faceW * 0.45, torso.faceH * 0.7, 0.4, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.drawImage(look.velvet, box.x, box.y, box.w, box.h);
+  const shade = ctx.createLinearGradient(box.x, box.y, box.x, box.y + box.h);
+  shade.addColorStop(0, "rgb(236,236,236)");
+  shade.addColorStop(0.42, "rgb(176,176,176)");
+  shade.addColorStop(1, "rgb(92,78,78)");
+  ctx.globalCompositeOperation = "multiply";
+  ctx.fillStyle = shade;
+  ctx.fillRect(box.x, box.y, box.w, box.h);
+  const exposure = Math.round(128 + clamp(light, 0.15, 1) * 110);
+  ctx.fillStyle = `rgb(${exposure},${exposure},${exposure})`;
+  ctx.fillRect(box.x, box.y, box.w, box.h);
   ctx.restore();
 }
 
-function drawBelt(ctx, torso) {
-  if (torso.torsoLen < torso.faceW * 0.85) return null;
-  const beltL = lerp(torso.ols, torso.hemL, 0.62);
-  const beltR = lerp(torso.ors, torso.hemR, 0.62);
+function ribbon(a, b, w0, w1) {
+  const d = unit(sub(b, a));
+  const n = { x: -d.y, y: d.x };
+  return [
+    add(a, mul(n, w0 * 0.5)),
+    add(b, mul(n, w1 * 0.5)),
+    add(b, mul(n, -w1 * 0.5)),
+    add(a, mul(n, -w0 * 0.5)),
+  ];
+}
+
+function densify(points, step) {
+  const out = [];
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const count = Math.max(1, Math.round(dist(points[i], points[i + 1]) / step));
+    for (let k = 0; k < count; k += 1) out.push(lerp(points[i], points[i + 1], k / count));
+  }
+  out.push(points[points.length - 1]);
+  return out;
+}
+
+function stampFur(ctx, points, radius) {
+  if (!look) return;
+  const samples = densify(points, Math.max(8, radius * 0.72));
+  for (let i = 0; i < samples.length; i += 1) {
+    const size = radius * (1.85 + (i % 3) * 0.18);
+    const point = samples[i];
+    ctx.drawImage(look.tuft, point.x - size / 2, point.y - size / 2, size, size);
+  }
+}
+
+function drawSleeve(ctx, shoulder, elbow, wrist, width, light, outward) {
+  if (!elbow) return;
+  const elbowP = add(elbow, mul(outward, width * 0.45));
+  const wristP = wrist ? add(wrist, mul(outward, width * 0.55)) : null;
+  fillVelvet(ctx, ribbon(shoulder, elbowP, width, width * 0.84), light);
+  const cuffAt = wristP && dist(elbowP, wristP) > width * 0.35 ? wristP : elbowP;
+  if (cuffAt !== elbowP) fillVelvet(ctx, ribbon(elbowP, cuffAt, width * 0.8, width * 0.72), light);
+  const dir = unit(sub(cuffAt, shoulder));
+  const n = { x: -dir.y, y: dir.x };
+  stampFur(
+    ctx,
+    [add(cuffAt, mul(n, width * 0.46)), cuffAt, add(cuffAt, mul(n, -width * 0.46))],
+    width * 0.52,
+  );
+}
+
+function jacketPoints(torso) {
+  const { ols, ors, hemL, hemR, neckL, neckR, collar } = torso;
+  return [hemL, ols, neckL, collar, neckR, ors, hemR];
+}
+
+function drawSuit(ctx, torso, light) {
+  const width = clamp(torso.span * 0.22, torso.frame.faceW * 0.22, torso.frame.faceW * 0.48);
+  const body = jacketPoints(torso);
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(torso.hemL.x, torso.hemL.y);
+  ctx.lineTo(torso.ols.x, torso.ols.y);
+  ctx.quadraticCurveTo(torso.neckL.x, torso.neckL.y, torso.collar.x, torso.collar.y);
+  ctx.quadraticCurveTo(torso.neckR.x, torso.neckR.y, torso.ors.x, torso.ors.y);
+  ctx.lineTo(torso.hemR.x, torso.hemR.y);
+  const hem = mid(torso.hemL, torso.hemR);
+  ctx.quadraticCurveTo(
+    hem.x + torso.down.x * torso.span * 0.04,
+    hem.y + torso.down.y * torso.span * 0.04,
+    torso.hemL.x,
+    torso.hemL.y,
+  );
+  ctx.closePath();
+  ctx.clip();
+  const box = boundsOf(body, 20);
+  ctx.drawImage(look.velvet, box.x, box.y, box.w, box.h);
+  const shade = ctx.createLinearGradient(box.x, box.y, box.x + box.w * 0.15, box.y + box.h);
+  shade.addColorStop(0, "rgb(244,236,236)");
+  shade.addColorStop(0.4, "rgb(168,150,150)");
+  shade.addColorStop(1, "rgb(78,62,64)");
+  ctx.globalCompositeOperation = "multiply";
+  ctx.fillStyle = shade;
+  ctx.fillRect(box.x, box.y, box.w, box.h);
+  const exposure = Math.round(130 + clamp(light, 0.12, 1) * 115);
+  ctx.fillStyle = `rgb(${exposure},${Math.round(exposure * 0.96)},${Math.round(exposure * 0.96)})`;
+  ctx.fillRect(box.x, box.y, box.w, box.h);
+  ctx.restore();
+
+  const chest = mid(torso.ls, torso.rs);
+  drawSleeve(ctx, torso.ls, torso.leftArm.elbow, torso.leftArm.wrist, width, light, unit(sub(torso.ls, chest)));
+  drawSleeve(ctx, torso.rs, torso.rightArm.elbow, torso.rightArm.wrist, width, light, unit(sub(torso.rs, chest)));
+
+  const fur = clamp(torso.span * 0.11, 10, torso.frame.faceW * 0.22);
+  stampFur(ctx, [torso.ols, torso.neckL, torso.collar, torso.neckR, torso.ors], fur);
+  const lift = mul(torso.down, -fur * 0.35);
+  stampFur(ctx, [add(torso.hemL, lift), add(hem, lift), add(torso.hemR, lift)], fur * 0.9);
+  const placketTop = lerp(torso.collar, hem, 0.22);
+  const placketBot = lerp(torso.collar, hem, 0.58);
+  stampFur(ctx, [placketTop, mid(placketTop, placketBot), placketBot], fur * 0.42);
+
+  const beltL = lerp(torso.ols, torso.hemL, 0.6);
+  const beltR = lerp(torso.ors, torso.hemR, 0.6);
   const center = mid(beltL, beltR);
   const angle = Math.atan2(beltR.y - beltL.y, beltR.x - beltL.x);
-  const length = dist(beltL, beltR) * 0.92;
-  const height = clamp(torso.torsoLen * 0.11, 10, torso.faceW * 0.34);
-
+  const length = dist(beltL, beltR) * 0.9;
+  const height = clamp(dist(mid(torso.ols, torso.ors), hem) * 0.1, 8, torso.frame.faceW * 0.22);
   ctx.save();
   ctx.translate(center.x, center.y);
   ctx.rotate(angle);
-  traceRoundRect(ctx, -length / 2, -height / 2, length, height, height * 0.35);
-  ctx.fillStyle = BELT;
+  const leather = ctx.createLinearGradient(0, -height, 0, height);
+  leather.addColorStop(0, "#3a342f");
+  leather.addColorStop(0.45, "#161311");
+  leather.addColorStop(1, "#2a241f");
+  ctx.fillStyle = leather;
+  ctx.beginPath();
+  ctx.roundRect?.(-length / 2, -height / 2, length, height, height * 0.35);
+  if (!ctx.roundRect) {
+    ctx.rect(-length / 2, -height / 2, length, height);
+  }
   ctx.fill();
-  ctx.lineWidth = Math.max(1.5, height * 0.08);
-  ctx.strokeStyle = "#3a3a3a";
-  ctx.stroke();
-
-  const bw = height * 1.35;
-  const bh = height * 0.92;
-  const buckle = ctx.createLinearGradient(0, -bh, 0, bh);
-  buckle.addColorStop(0, "#ffe7a3");
-  buckle.addColorStop(0.45, GOLD);
-  buckle.addColorStop(1, GOLD_DARK);
-  traceRoundRect(ctx, -bw / 2, -bh / 2, bw, bh, bh * 0.18);
-  ctx.fillStyle = buckle;
-  ctx.fill();
-  ctx.strokeStyle = "#8a6412";
-  ctx.lineWidth = Math.max(1, height * 0.06);
-  ctx.stroke();
-  traceRoundRect(ctx, -bw * 0.28, -bh * 0.28, bw * 0.56, bh * 0.56, bh * 0.08);
-  ctx.strokeStyle = "#fff4cc";
-  ctx.stroke();
+  const buckleW = height * 2.15;
+  const buckleH = height * 1.7;
+  ctx.drawImage(look.buckle, -buckleW / 2, -buckleH / 2, buckleW, buckleH);
   ctx.restore();
-  return center;
 }
 
-function drawSuit(ctx, torso) {
-  const { ls, rs, leftArm, rightArm, armWidth } = torso;
-  drawJacket(ctx, torso);
-  const outwardL = unit(sub(torso.ls, torso.rs));
-  const outwardR = unit(sub(torso.rs, torso.ls));
-  drawSleeve(ctx, ls, leftArm.elbow, leftArm.wrist, armWidth, outwardL);
-  drawSleeve(ctx, rs, rightArm.elbow, rightArm.wrist, armWidth, outwardR);
-
-  const furR = clamp(torso.shoulderSpan * 0.085, 7, torso.faceW * 0.2);
-  drawFurAlong(ctx, [torso.ols, torso.neckL, torso.collar, torso.neckR, torso.ors], furR);
-  const hemMid = mid(torso.hemL, torso.hemR);
-  ctx.save();
-  ctx.strokeStyle = "#9a1020";
-  ctx.lineCap = "round";
-  ctx.lineWidth = furR * 1.8;
-  ctx.beginPath();
-  ctx.moveTo(torso.hemL.x, torso.hemL.y);
-  ctx.quadraticCurveTo(hemMid.x, hemMid.y, torso.hemR.x, torso.hemR.y);
-  ctx.stroke();
-  ctx.restore();
-  drawFurAlong(ctx, [torso.hemL, hemMid, torso.hemR], furR * 0.95);
-
-  const beltCenter = drawBelt(ctx, torso);
-  if (beltCenter) {
-    const placketTop = lerp(torso.collar, beltCenter, 0.42);
-    const placketBot = lerp(torso.collar, beltCenter, 0.92);
-    drawFurAlong(ctx, [placketTop, mid(placketTop, placketBot), placketBot], furR * 0.55);
-    const buttons = [0.55, 0.72, 0.88].map((t) => lerp(torso.collar, beltCenter, t));
-    for (const b of buttons) {
-      if (dist(b, beltCenter) < furR) continue;
-      ctx.beginPath();
-      ctx.fillStyle = GOLD;
-      ctx.arc(b.x, b.y, Math.max(2.5, furR * 0.22), 0, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.fillStyle = GOLD_DARK;
-      ctx.arc(b.x, b.y, Math.max(1.2, furR * 0.09), 0, Math.PI * 2);
-      ctx.fill();
+function beardPoints(face, frame) {
+  const chin = face[152];
+  const [mouthL, mouthR] = ordered(face[61], face[291]);
+  const [cheekL, cheekR] = ordered(face[234], face[454]);
+  if (!chin || !mouthL || !mouthR || !cheekL) return null;
+  const { across, down, faceW, faceH, yaw } = frame;
+  const narrow = 0.62 + 0.38 * Math.cos(Math.abs(yaw) * 1.15);
+  const open = face[13] && face[14] ? dist(face[13], face[14]) / faceH : 0;
+  const topL = add(mouthL, add(mul(across, -faceW * 0.2 * narrow), mul(down, faceH * 0.02)));
+  const topR = add(mouthR, add(mul(across, faceW * 0.2 * narrow), mul(down, faceH * 0.02)));
+  const pts = [];
+  for (let row = 0; row < BEARD_ROWS; row += 1) {
+    const v = row / (BEARD_ROWS - 1);
+    for (let col = 0; col < BEARD_COLS; col += 1) {
+      const u = col / (BEARD_COLS - 1);
+      const side = u * 2 - 1;
+      const arch = Math.sin(u * Math.PI);
+      const top = lerp(topL, topR, u);
+      const spread = faceW * (0.42 + 0.16 * arch) * narrow;
+      const drop = faceH * (0.34 + 0.28 * arch + open * 0.55);
+      const bottom = add(add(chin, mul(down, drop)), mul(across, side * spread));
+      let point = lerp(top, bottom, v);
+      const bulge = Math.sin(v * Math.PI) * side * faceW * 0.1 * narrow;
+      point = add(point, mul(across, bulge));
+      point = add(point, mul(across, yaw * faceW * 0.05 * (1 - v * 0.3)));
+      pts.push(point);
     }
   }
+  return pts;
 }
 
-function drawBeard(ctx, face) {
-  const frame = faceFrame(face);
+function drawBeard(ctx, face, frame) {
+  const dest = beardPoints(face, frame);
+  if (!dest) return;
   const chin = face[152];
-  const mouthA = face[61];
-  const mouthB = face[291];
-  const upper = face[13] || face[0];
-  if (!frame || !chin || !mouthA || !mouthB) return;
-  const { down, across, faceW, faceH } = frame;
-  const mouthL = mouthA.x <= mouthB.x ? mouthA : mouthB;
-  const mouthR = mouthA.x <= mouthB.x ? mouthB : mouthA;
-  const lip = upper || mid(mouthL, mouthR);
-
-  const leftTop = add(mouthL, add(mul(across, -faceW * 0.22), mul(down, -faceH * 0.02)));
-  const rightTop = add(mouthR, add(mul(across, faceW * 0.22), mul(down, -faceH * 0.02)));
-  const leftCheek = add(chin, add(mul(across, -faceW * 0.62), mul(down, faceH * 0.02)));
-  const rightCheek = add(chin, add(mul(across, faceW * 0.62), mul(down, faceH * 0.02)));
-  const leftBot = add(chin, add(mul(across, -faceW * 0.48), mul(down, faceH * 0.42)));
-  const rightBot = add(chin, add(mul(across, faceW * 0.48), mul(down, faceH * 0.42)));
-  const bottom = add(chin, mul(down, faceH * 0.62));
-
   ctx.save();
+  ctx.filter = `blur(${Math.max(3, frame.faceW * 0.035)}px)`;
+  ctx.fillStyle = "rgba(20, 12, 10, 0.32)";
   ctx.beginPath();
-  ctx.moveTo(leftTop.x, leftTop.y);
-  ctx.quadraticCurveTo(leftCheek.x, leftCheek.y, leftBot.x, leftBot.y);
-  ctx.quadraticCurveTo(bottom.x - across.x * faceW * 0.15, bottom.y - across.y * faceW * 0.15, bottom.x, bottom.y);
-  ctx.quadraticCurveTo(bottom.x + across.x * faceW * 0.15, bottom.y + across.y * faceW * 0.15, rightBot.x, rightBot.y);
-  ctx.quadraticCurveTo(rightCheek.x, rightCheek.y, rightTop.x, rightTop.y);
-  ctx.quadraticCurveTo(mouthR.x, mouthR.y, lip.x, lip.y + faceH * 0.03);
-  ctx.quadraticCurveTo(mouthL.x, mouthL.y, leftTop.x, leftTop.y);
-  ctx.closePath();
-
-  const grad = ctx.createLinearGradient(
-    chin.x - down.x * faceH * 0.2,
-    chin.y - down.y * faceH * 0.2,
-    chin.x + down.x * faceH * 0.65,
-    chin.y + down.y * faceH * 0.65,
+  ctx.ellipse(
+    chin.x + frame.down.x * frame.faceH * 0.22,
+    chin.y + frame.down.y * frame.faceH * 0.22,
+    frame.faceW * 0.46,
+    frame.faceH * 0.16,
+    frame.roll,
+    0,
+    Math.PI * 2,
   );
-  grad.addColorStop(0, "#ffffff");
-  grad.addColorStop(0.55, "#f6f3ee");
-  grad.addColorStop(1, "#ddd4c8");
-  ctx.fillStyle = grad;
   ctx.fill();
-
-  const fluff = [leftCheek, leftBot, bottom, rightBot, rightCheek];
-  ctx.fillStyle = "#fff";
-  for (let i = 0; i < fluff.length; i++) {
-    const p = fluff[i];
-    const rad = faceH * (i === 2 ? 0.085 : 0.07);
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
-    ctx.fill();
-  }
   ctx.restore();
+  drawMesh(ctx, look.beard, look.beardSrc, dest, look.beardTris);
 }
 
-function drawMustache(ctx, face) {
-  const left = face[61];
-  const right = face[291];
-  const upper = face[13] || face[0];
-  if (!left || !right || !upper) return;
-  const frame = faceFrame(face);
-  if (!frame) return;
-  const mouthL = left.x <= right.x ? left : right;
-  const mouthR = left.x <= right.x ? right : left;
-  const roll = Math.atan2(mouthR.y - mouthL.y, mouthR.x - mouthL.x);
+function drawMustache(ctx, face, frame) {
+  const [mouthL, mouthR] = ordered(face[61], face[291]);
+  const lip = face[13] || face[0];
+  if (!mouthL || !mouthR || !lip) return;
+  const { across, down, faceW, faceH, roll } = frame;
   const mouthW = dist(mouthL, mouthR);
-  const w = Math.max(mouthW * 1.2, frame.faceW * 0.36);
-  const midp = { x: (left.x + right.x) / 2, y: upper.y + w * 0.02 };
-
+  const width = Math.max(mouthW * 1.65, faceW * 0.58);
+  const height = width * (look.mustache.height / look.mustache.width);
+  const anchor = add(lip, mul(down, faceH * 0.11));
   ctx.save();
-  ctx.translate(midp.x, midp.y);
+  ctx.translate(anchor.x, anchor.y);
   ctx.rotate(roll);
-  const g = ctx.createLinearGradient(0, -w * 0.35, 0, w * 0.4);
-  g.addColorStop(0, "#ffffff");
-  g.addColorStop(1, "#e5ddd3");
-  ctx.fillStyle = g;
-
-  const lobe = (sign) => {
-    ctx.beginPath();
-    ctx.moveTo(0, w * 0.02);
-    ctx.bezierCurveTo(sign * w * 0.2, -w * 0.42, sign * w * 1.02, -w * 0.28, sign * w * 0.95, w * 0.02);
-    ctx.bezierCurveTo(sign * w * 0.78, w * 0.36, sign * w * 0.24, w * 0.28, 0, w * 0.05);
-    ctx.closePath();
-    ctx.fill();
-  };
-  lobe(-1);
-  lobe(1);
-  ctx.beginPath();
-  ctx.ellipse(0, w * 0.05, w * 0.18, w * 0.12, 0, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.drawImage(look.mustache, -width / 2, -height * 0.46, width, height);
   ctx.restore();
+  void across;
 }
 
-function drawPompom(ctx, x, y, r) {
-  const g = ctx.createRadialGradient(x - r * 0.35, y - r * 0.4, r * 0.1, x, y, r);
-  g.addColorStop(0, "#ffffff");
-  g.addColorStop(0.72, "#f4f0ea");
-  g.addColorStop(1, "#d5cdc2");
-  ctx.fillStyle = g;
-  ctx.beginPath();
-  ctx.arc(x, y, r, 0, Math.PI * 2);
-  ctx.arc(x - r * 0.62, y + r * 0.08, r * 0.52, 0, Math.PI * 2);
-  ctx.arc(x + r * 0.4, y + r * 0.2, r * 0.46, 0, Math.PI * 2);
-  ctx.arc(x + r * 0.05, y - r * 0.42, r * 0.4, 0, Math.PI * 2);
-  ctx.fill();
-}
-
-function drawHat(ctx, face) {
-  const eyeL = face[33];
-  const eyeR = face[263];
-  const forehead = face[10];
-  const nose = face[1];
-  const frame = faceFrame(face);
-  if (!eyeL || !eyeR || !forehead || !nose || !frame) return null;
-
-  const leftEye = eyeL.x <= eyeR.x ? eyeL : eyeR;
-  const rightEye = eyeL.x <= eyeR.x ? eyeR : eyeL;
-  const roll = Math.atan2(rightEye.y - leftEye.y, rightEye.x - leftEye.x);
-  const up = { x: Math.sin(roll), y: -Math.cos(roll) };
-  const anchor = add(forehead, mul(up, frame.faceW * 0.02));
-  const eyeMid = mid(leftEye, rightEye);
-  const eyeDir = { x: Math.cos(roll), y: Math.sin(roll) };
-  const yaw = clamp(dot(sub(nose, eyeMid), eyeDir) / (frame.faceW * 0.48), -1, 1);
+function drawHat(ctx, face, frame) {
+  const hairline = face[10];
+  const brow = face[9] || frame.eyeMid;
+  if (!hairline || !brow) return null;
+  const { x: ax, y: ay } = look.meta.hatAnchor;
+  const hatW = frame.faceW * 1.16;
+  const hatH = hatW * (look.hat.height / look.hat.width);
+  const brimBottom = 0.97;
+  const furBottomY = frame.eyeMid.y - frame.faceH * 0.035;
+  const anchor = {
+    x: lerp(hairline, brow, 0.5).x + frame.eyeDir.x * frame.yaw * frame.faceW * 0.06,
+    y: furBottomY - (brimBottom - ay) * hatH,
+  };
+  const narrow = clamp(Math.cos(frame.yaw * 1.05), 0.58, 1);
 
   ctx.save();
   ctx.translate(anchor.x, anchor.y);
-  ctx.rotate(roll - 0.2);
-  const foreshorten = clamp(1 - Math.abs(yaw) * 0.28, 0.62, 1);
-  ctx.scale(frame.faceW * foreshorten, frame.faceW);
-
-  const lean = yaw * 0.18;
-  const tipX = 0.92 + lean;
-  const tipY = 0.02;
-
-  ctx.save();
-  const cloth = ctx.createLinearGradient(-0.2, -0.5, 0.6, 0.15);
-  cloth.addColorStop(0, "#ff6672");
-  cloth.addColorStop(0.38, RED);
-  cloth.addColorStop(1, "#7c0c18");
+  ctx.rotate(frame.roll);
+  ctx.filter = `blur(${Math.max(2, frame.faceW * 0.03)}px)`;
+  ctx.fillStyle = "rgba(30, 10, 10, 0.28)";
   ctx.beginPath();
-  ctx.moveTo(-0.48, 0.02);
-  ctx.bezierCurveTo(-0.55, -0.2, -0.12, -0.42, 0.2, -0.3);
-  ctx.bezierCurveTo(0.48, -0.2, tipX - 0.18, tipY - 0.2, tipX, tipY);
-  ctx.bezierCurveTo(tipX - 0.08, 0.14, 0.62, 0.05, 0.5, 0.03);
-  ctx.closePath();
-  ctx.fillStyle = cloth;
+  ctx.ellipse(0, frame.faceW * 0.04, hatW * 0.34, frame.faceW * 0.055, 0, 0, Math.PI * 2);
   ctx.fill();
+  ctx.filter = "none";
+  ctx.scale(narrow, 1);
+  ctx.drawImage(look.hat, -hatW * ax, -hatH * ay, hatW, hatH);
   ctx.restore();
-
-  ctx.beginPath();
-  ctx.moveTo(-0.22, -0.08);
-  ctx.bezierCurveTo(-0.05, -0.22, 0.18, -0.28, 0.36, -0.18);
-  ctx.strokeStyle = "rgba(255,255,255,0.38)";
-  ctx.lineWidth = 0.065;
-  ctx.lineCap = "round";
-  ctx.stroke();
-
-  const brim = ctx.createLinearGradient(0, -0.08, 0, 0.22);
-  brim.addColorStop(0, "#ffffff");
-  brim.addColorStop(0.65, "#f3efe8");
-  brim.addColorStop(1, "#ddd4c8");
-  ctx.fillStyle = brim;
-  ctx.beginPath();
-  ctx.ellipse(0, 0.05, 0.66, 0.12, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = "#fff";
-  for (let i = -3; i <= 3; i++) {
-    ctx.beginPath();
-    ctx.arc(i * 0.17, 0.07 + (Math.abs(i) % 2) * 0.015, 0.085, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  drawPompom(ctx, tipX + 0.03, tipY + 0.02, 0.155);
-  ctx.restore();
-  return { anchor, nose };
-}
-
-function drawHolly(ctx, x, y, s, flip) {
-  ctx.save();
-  ctx.translate(x, y);
-  if (flip) ctx.scale(-1, 1);
-  ctx.fillStyle = "#1c7a45";
-  for (const rot of [-0.9, 0.15, 0.95]) {
-    ctx.save();
-    ctx.rotate(rot);
-    ctx.beginPath();
-    ctx.ellipse(s * 0.85, 0, s, s * 0.38, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-  ctx.fillStyle = "#146338";
-  ctx.beginPath();
-  ctx.arc(s * 0.35, 0, s * 0.12, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = RED;
-  ctx.beginPath();
-  ctx.arc(0, s * 0.05, s * 0.28, 0, Math.PI * 2);
-  ctx.arc(s * 0.42, s * 0.22, s * 0.2, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
+  return { anchor, hatW, hatH, furBottomY, eyeY: frame.eyeMid.y, faceH: frame.faceH, faceW: frame.faceW };
 }
 
 export function drawPerson(ctx, face, pose, bounds) {
-  if (!face?.[10] || !face?.[152] || !face?.[33] || !face?.[263]) return null;
+  if (!look || !face?.[10] || !face?.[152] || !face?.[33] || !face?.[263]) return null;
+  const frame = faceFrame(face);
+  if (!frame) return null;
+  const light = bounds.light ?? 0.55;
   const torso = resolveTorso(face, pose, bounds);
-  if (torso) drawSuit(ctx, torso);
-  drawBeard(ctx, face);
-  drawMustache(ctx, face);
-  const hat = drawHat(ctx, face);
+  if (torso) drawSuit(ctx, torso, light);
+  drawBeard(ctx, face, frame);
+  drawMustache(ctx, face, frame);
+  const hat = drawHat(ctx, face, frame);
   return {
     anchor: hat?.anchor || face[10],
+    hat,
     nose: face[1] || face[10],
     usedPose: Boolean(torso?.usedPose),
   };
-}
-
-export function drawFestiveFrame(ctx, w, h) {
-  const vignette = ctx.createRadialGradient(w * 0.5, h * 0.42, w * 0.28, w * 0.5, h * 0.5, w * 0.75);
-  vignette.addColorStop(0, "rgba(0,0,0,0)");
-  vignette.addColorStop(1, "rgba(42, 6, 12, 0.38)");
-  ctx.fillStyle = vignette;
-  ctx.fillRect(0, 0, w, h);
-
-  const margin = Math.max(8, Math.min(w, h) * 0.018);
-  ctx.lineWidth = Math.max(7, w * 0.012);
-  ctx.strokeStyle = "#9d1428";
-  traceRoundRect(ctx, margin, margin, w - margin * 2, h - margin * 2, 18);
-  ctx.stroke();
-
-  const inner = margin + ctx.lineWidth * 0.55;
-  ctx.lineWidth = Math.max(2, w * 0.004);
-  ctx.strokeStyle = GOLD;
-  traceRoundRect(ctx, inner, inner, w - inner * 2, h - inner * 2, 14);
-  ctx.stroke();
-
-  const holly = Math.max(11, w * 0.028);
-  drawHolly(ctx, inner + holly * 1.3, inner + holly * 1.15, holly, false);
-  drawHolly(ctx, w - inner - holly * 1.3, inner + holly * 1.15, holly, true);
-
-  const text = "Feliz Natal!";
-  const size = Math.max(28, Math.round(w * 0.05));
-  ctx.font = `700 ${size}px "Mountains of Christmas", Palatino, "Palatino Linotype", serif`;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  const measured = ctx.measureText(text).width;
-  const bw = measured + size * 1.35;
-  const bh = size * 1.2;
-  const x = (w - bw) / 2;
-  const y = h - bh - Math.max(16, h * 0.04);
-
-  ctx.fillStyle = "#6e0b16";
-  ctx.beginPath();
-  ctx.moveTo(x + 4, y + bh * 0.28);
-  ctx.lineTo(x - bh * 0.42, y + bh * 0.58);
-  ctx.lineTo(x + 4, y + bh * 0.82);
-  ctx.closePath();
-  ctx.fill();
-  ctx.beginPath();
-  ctx.moveTo(x + bw - 4, y + bh * 0.28);
-  ctx.lineTo(x + bw + bh * 0.42, y + bh * 0.58);
-  ctx.lineTo(x + bw - 4, y + bh * 0.82);
-  ctx.closePath();
-  ctx.fill();
-
-  const ribbon = ctx.createLinearGradient(x, y, x, y + bh);
-  ribbon.addColorStop(0, "#e1263c");
-  ribbon.addColorStop(1, "#8a1020");
-  traceRoundRect(ctx, x, y, bw, bh, bh / 2);
-  ctx.fillStyle = ribbon;
-  ctx.fill();
-  ctx.lineWidth = Math.max(2, size * 0.06);
-  ctx.strokeStyle = GOLD;
-  ctx.stroke();
-  ctx.fillStyle = "#fff8ee";
-  ctx.fillText(text, w / 2, y + bh * 0.54);
 }

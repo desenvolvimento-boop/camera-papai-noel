@@ -69,15 +69,13 @@
     </section>
 
     <section id="live" class="live" hidden>
-      <h1 class="brand">Câmera Papai Noel</h1>
       <div id="stage" class="stage">
         <video id="video" playsinline muted autoplay></video>
         <canvas id="output" aria-label="Câmera com o efeito de Papai Noel"></canvas>
         <p id="status" class="status" role="status" hidden></p>
         <div id="flash" class="flash" aria-hidden="true"></div>
-      </div>
-      <div class="actions">
-        <button id="photo" type="button" disabled>
+        <button id="stop" type="button" class="float back">Voltar</button>
+        <button id="photo" type="button" class="float shot" disabled>
           <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
             <path
               fill="currentColor"
@@ -86,9 +84,8 @@
           </svg>
           Tirar foto
         </button>
-        <button id="stop" type="button" class="ghost">Desligar câmera</button>
+        <p id="toast" class="toast" role="status" hidden>Foto baixada.</p>
       </div>
-      <p id="toast" class="toast" role="status" hidden>Foto baixada.</p>
     </section>
 
     <noscript>

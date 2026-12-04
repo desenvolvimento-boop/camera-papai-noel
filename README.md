@@ -1,6 +1,6 @@
 # Câmera Papai Noel
 
-Abre a webcam e veste, em tempo real, quem aparecer de Papai Noel: gorro, barba e bigode brancos, e roupa vermelha com pele branca e cinto. O efeito acompanha a posição, o tamanho e a inclinação da cabeça, e também os ombros quando o corpo é detectado. Funciona com mais de uma pessoa no quadro (até três).
+Abre a webcam em tela cheia e veste, em tempo real, quem aparecer de Papai Noel: gorro de veludo, barba e bigode de pelo branco, e roupa vermelha com pele e cinto. O efeito acompanha a posição, o tamanho e a inclinação da cabeça, e também os ombros quando o corpo é detectado. Funciona com mais de uma pessoa no quadro (até três).
 
 Tudo roda no navegador. A imagem da câmera não é enviada a um servidor. É preciso internet na primeira abertura para baixar o MediaPipe (modelos e WebAssembly) de um CDN.
 
@@ -33,7 +33,8 @@ Dá para publicar a pasta como site estático. Não há etapa de build.
 - Sem internet, o efeito não carrega (os modelos vêm do CDN). A câmera em si continua local.
 - O reconhecimento funciona melhor de frente, com luz no rosto. De perfil, com o rosto tampado, muito longe ou muito escuro, a pessoa pode não ser detectada.
 - A roupa usa a pose do corpo. Se os ombros não aparecerem, a roupa é estimada a partir da cabeça e pode ficar menos justa.
-- As mangas saem dos ombros um pouco abertas para o lado, para continuarem visíveis. Com os braços colados ao corpo, ou com duas pessoas muito próximas, elas podem não seguir o braço e até se cruzar.
+- As texturas são fotografias aplicadas sobre o rosto e o corpo. De perfil forte, ou com a boca muito aberta, a barba pode esticar. Não é uma simulação de tecido 3D.
+- As mangas seguem os braços detectados. Se o braço sair do quadro ou duas pessoas ficarem coladas, a manga pode cruzar ou ficar curta.
 - Até três pessoas. Se elas se cruzarem, o efeito pode trocar de uma para a outra por um instante.
 - Em aparelhos sem GPU, o modo CPU pode ficar abaixo de 20 quadros por segundo.
 - A imagem é espelhada, como um espelho.

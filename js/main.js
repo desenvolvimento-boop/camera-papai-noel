@@ -1,4 +1,4 @@
-import { FACE_IDS, POSE_IDS, drawFestiveFrame, drawPerson } from "./santa.js";
+import { FACE_IDS, POSE_IDS, drawPerson, loadLook } from "./santa.js";
 import { PointSmoother } from "./euro.js";
 import { Snow } from "./snow.js";
 
@@ -27,6 +27,9 @@ const toast = document.querySelector("#toast");
 const flash = document.querySelector("#flash");
 
 const ctx = canvas.getContext("2d", { alpha: false });
+let cover = { dx: 0, dy: 0, dw: 1, dh: 1 };
+let sceneLight = 0.62;
+let lightTick = 0;
 const snow = new Snow(window.matchMedia("(prefers-reduced-motion: reduce)").matches);
 
 let visionApi = null;
@@ -145,9 +148,9 @@ async function buildEngine(delegate) {
     numFaces: 3,
     outputFaceBlendshapes: false,
     outputFacialTransformationMatrixes: false,
-    minFaceDetectionConfidence: 0.5,
-    minFacePresenceConfidence: 0.5,
-    minTrackingConfidence: 0.5,
+    minFaceDetectionConfidence: 0.35,
+    minFacePresenceConfidence: 0.35,
+    minTrackingConfidence: 0.35,
   });
   const pose = await PoseLandmarker.createFromOptions(vision, {
     baseOptions: { modelAssetPath: POSE_MODEL, delegate },
@@ -205,20 +208,45 @@ async function fallbackToCpu() {
   }
 }
 
-function project(points, w, h) {
+function fitCover(w, h) {
+  const sourceW = video.videoWidth || w;
+  const sourceH = video.videoHeight || h;
+  const scale = Math.max(w / sourceW, h / sourceH);
+  const dw = sourceW * scale;
+  const dh = sourceH * scale;
+  cover = { dx: (w - dw) / 2, dy: (h - dh) / 2, dw, dh };
+}
+
+function project(points) {
   if (!points) return null;
   const out = {};
   for (const key of Object.keys(points)) {
     const p = points[key];
     out[key] = {
-      x: (1 - p.x) * w,
-      y: p.y * h,
+      x: cover.dx + (1 - p.x) * cover.dw,
+      y: cover.dy + p.y * cover.dh,
       z: p.z,
       visibility: p.visibility,
       presence: p.presence,
     };
   }
   return out;
+}
+
+function sampleLight(face) {
+  lightTick += 1;
+  if (lightTick % 8 !== 0 || !face) return;
+  const cheek = face[234] || face[454];
+  if (!cheek) return;
+  const x = Math.max(0, Math.min(canvas.width - 2, Math.round(cheek.x)));
+  const y = Math.max(0, Math.min(canvas.height - 2, Math.round(cheek.y)));
+  try {
+    const pixel = ctx.getImageData(x, y, 1, 1).data;
+    const lum = (pixel[0] + pixel[1] + pixel[2]) / (3 * 255);
+    sceneLight = sceneLight * 0.65 + lum * 0.35;
+  } catch {
+    /* keep the previous exposure */
+  }
 }
 
 function faceCenter(landmarks) {
@@ -365,18 +393,17 @@ function resizeCanvas() {
   const dpr = Math.min(window.devicePixelRatio || 1, 1.25);
   let w = Math.max(2, Math.round(rect.width * dpr));
   let h = Math.max(2, Math.round(rect.height * dpr));
-  const maxW = 1280;
-  if (w > maxW) {
-    h = Math.max(2, Math.round((h * maxW) / w));
-    w = maxW;
+  const maxSide = 1280;
+  const longest = Math.max(w, h);
+  if (longest > maxSide) {
+    const scale = maxSide / longest;
+    w = Math.max(2, Math.round(w * scale));
+    h = Math.max(2, Math.round(h * scale));
   }
   if (canvas.width !== w || canvas.height !== h) {
     canvas.width = w;
     canvas.height = h;
     snow.resize(w, h);
-  }
-  if (video.videoWidth) {
-    stage.style.setProperty("--ar", String(video.videoWidth / video.videoHeight));
   }
 }
 
@@ -386,29 +413,31 @@ function render(now) {
   resizeCanvas();
   const w = canvas.width;
   const h = canvas.height;
-  ctx.fillStyle = "#2a1016";
+  fitCover(w, h);
+  ctx.fillStyle = "#111";
   ctx.fillRect(0, 0, w, h);
   if (video.readyState >= 2 && video.videoWidth) {
     ctx.save();
     ctx.translate(w, 0);
     ctx.scale(-1, 1);
-    ctx.drawImage(video, 0, 0, w, h);
+    ctx.drawImage(video, cover.dx, cover.dy, cover.dw, cover.dh);
     ctx.restore();
     photoReady = true;
     photoBtn.disabled = false;
   }
 
-  const bounds = { w, h };
+  const bounds = { w, h, light: sceneLight };
   const people = [];
   for (const track of tracks) {
     if (!track.face) continue;
-    const face = project(track.face, w, h);
-    const pose = track.pose ? project(track.pose, w, h) : null;
+    const face = project(track.face);
+    const pose = track.pose ? project(track.pose) : null;
     const cheekL = face[234];
     const cheekR = face[454];
     const depth = cheekL && cheekR ? Math.hypot(cheekR.x - cheekL.x, cheekR.y - cheekL.y) : 0;
     people.push({ face, pose, depth });
   }
+  if (people.length) sampleLight(people[people.length - 1].face);
   people.sort((a, b) => a.depth - b.depth);
   let primary = null;
   for (const person of people) {
@@ -420,11 +449,11 @@ function render(now) {
   }
   debugState.nose = primary?.nose || null;
   debugState.anchor = primary?.anchor || null;
+  debugState.hat = primary?.hat || null;
   debugState.usedPose = Boolean(primary?.usedPose);
 
   snow.update(dt);
   snow.draw(ctx);
-  drawFestiveFrame(ctx, w, h);
 
   if (people.length) {
     sawPersonAt = now;
@@ -588,3 +617,6 @@ window.addEventListener("resize", resizeCanvas);
 new ResizeObserver(() => resizeCanvas()).observe(stage);
 
 loadModels();
+loadLook().catch(() => {
+  setModelNote("Não conseguimos carregar as texturas do Papai Noel. Atualize a página.");
+});
