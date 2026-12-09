@@ -6,10 +6,8 @@ export const FACE_IDS = [
   172, 176, 234, 263, 288, 291, 361, 365, 377, 378, 379, 397, 400, 454,
 ];
 
-export const POSE_IDS = [0, 11, 12, 13, 14, 15, 16, 23, 24];
-
-const BEARD_COLS = 4;
-const BEARD_ROWS = 5;
+const BEARD_COLS = 3;
+const BEARD_ROWS = 4;
 
 let look = null;
 
@@ -20,6 +18,20 @@ function loadImage(url) {
     image.onerror = () => reject(new Error(url));
     image.src = url;
   });
+}
+
+function scaled(image, maxSide) {
+  const largest = Math.max(image.width, image.height);
+  if (largest <= maxSide) return image;
+  const factor = maxSide / largest;
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(2, Math.round(image.width * factor));
+  canvas.height = Math.max(2, Math.round(image.height * factor));
+  const context = canvas.getContext("2d");
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = "high";
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return canvas;
 }
 
 function gridSrc(image, cols, rows) {
@@ -41,20 +53,15 @@ export function loadLook() {
     loadImage("assets/hat.png"),
     loadImage("assets/beard.png"),
     loadImage("assets/mustache.png"),
-    loadImage("assets/buckle.png"),
-    loadImage("assets/fur-tuft.png"),
-    loadImage("assets/velvet.jpg"),
-    loadImage("assets/fur.jpg"),
-  ]).then(([meta, hat, beard, mustache, buckle, tuft, velvet, fur]) => {
+  ]).then(([meta, hatImage, beardImage, mustacheImage]) => {
+    const hat = scaled(hatImage, 420);
+    const beard = scaled(beardImage, 320);
+    const mustache = scaled(mustacheImage, 420);
     look = {
       meta,
       hat,
       beard,
       mustache,
-      buckle,
-      tuft,
-      velvet,
-      fur,
       beardSrc: gridSrc(beard, BEARD_COLS, BEARD_ROWS),
       beardTris: meshTriangles(BEARD_COLS, BEARD_ROWS),
     };
@@ -95,271 +102,6 @@ function faceFrame(face) {
   };
 }
 
-function reliable(point) {
-  if (!point) return false;
-  return (point.visibility ?? 1) >= 0.35 && (point.presence ?? 1) >= 0.35;
-}
-
-function resolveTorso(face, pose, bounds) {
-  const frame = faceFrame(face);
-  if (!frame) return null;
-  const { down, across, faceW, faceH } = frame;
-  const chin = face[152];
-  let ls = null;
-  let rs = null;
-  let usedPose = false;
-  if (pose && reliable(pose[11]) && reliable(pose[12])) {
-    const width = dist(pose[11], pose[12]);
-    const shoulderMid = mid(pose[11], pose[12]);
-    const eyeY = frame.eyeMid.y;
-    if (shoulderMid.y > eyeY && width > faceW * 0.8 && width < faceW * 4.2) {
-      ls = pose[11];
-      rs = pose[12];
-      usedPose = true;
-    }
-  }
-  let elbowL = pose?.[13];
-  let wristL = pose?.[15];
-  let elbowR = pose?.[14];
-  let wristR = pose?.[16];
-  if (!ls || !rs) {
-    const neck = add(chin, mul(down, faceW * 0.42));
-    const half = faceW * 1.15;
-    ls = add(neck, mul(across, -half));
-    rs = add(neck, mul(across, half));
-    elbowL = null;
-    wristL = null;
-    elbowR = null;
-    wristR = null;
-  } else if (ls.x > rs.x) {
-    [ls, rs] = [rs, ls];
-    [elbowL, elbowR] = [elbowR, elbowL];
-    [wristL, wristR] = [wristR, wristL];
-  }
-
-  const span = dist(ls, rs);
-  const dir = unit(sub(rs, ls));
-  const ols = add(ls, mul(dir, -span * 0.06));
-  const ors = add(rs, mul(dir, span * 0.06));
-  let torsoDown = down;
-  let length = Math.max(faceH * 1.7, span * 1.15);
-  if (usedPose && reliable(pose[23]) && reliable(pose[24])) {
-    const hipMid = mid(pose[23], pose[24]);
-    const drop = dist(mid(ls, rs), hipMid);
-    if (drop > faceH * 0.4 && dot(sub(hipMid, mid(ls, rs)), down) > 0) {
-      torsoDown = unit(sub(hipMid, mid(ls, rs)));
-      length = drop * 1.05;
-    }
-  }
-  const hemMid = add(mid(ols, ors), mul(torsoDown, length));
-  const hemHalf = span * 0.42;
-  let hemL = add(hemMid, mul(dir, -hemHalf));
-  let hemR = add(hemMid, mul(dir, hemHalf));
-  const limit = bounds.h * 0.97;
-  const clampEnd = (shoulder, hem) => {
-    if (hem.y <= limit || hem.y === shoulder.y) return hem;
-    const t = (limit - shoulder.y) / (hem.y - shoulder.y);
-    return t > 0.3 && t < 1 ? lerp(shoulder, hem, t) : hem;
-  };
-  hemL = clampEnd(ols, hemL);
-  hemR = clampEnd(ors, hemR);
-  const collar = add(chin, mul(down, Math.min(faceH * 0.16, faceW * 0.18)));
-  const neckL = add(collar, mul(across, -faceW * 0.34));
-  const neckR = add(collar, mul(across, faceW * 0.34));
-
-  const pick = (shoulder, elbow, wrist) => {
-    if (!usedPose || !reliable(elbow) || dist(shoulder, elbow) > span * 1.7) {
-      const outward = unit(sub(shoulder, mid(ls, rs)));
-      const hang = add(shoulder, add(mul(torsoDown, span * 0.62), mul(outward, span * 0.08)));
-      return { elbow: hang, wrist: add(hang, mul(torsoDown, span * 0.48)) };
-    }
-    const wristOk = reliable(wrist) && dist(elbow, wrist) < span * 1.6;
-    return { elbow, wrist: wristOk ? wrist : null };
-  };
-
-  return {
-    frame,
-    ls,
-    rs,
-    ols,
-    ors,
-    hemL,
-    hemR,
-    collar,
-    neckL,
-    neckR,
-    down: torsoDown,
-    span,
-    leftArm: pick(ls, elbowL, wristL),
-    rightArm: pick(rs, elbowR, wristR),
-    usedPose,
-  };
-}
-
-function polyPath(ctx, points) {
-  ctx.beginPath();
-  ctx.moveTo(points[0].x, points[0].y);
-  for (let i = 1; i < points.length; i += 1) ctx.lineTo(points[i].x, points[i].y);
-  ctx.closePath();
-}
-
-function boundsOf(points, pad = 8) {
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  for (const point of points) {
-    minX = Math.min(minX, point.x);
-    minY = Math.min(minY, point.y);
-    maxX = Math.max(maxX, point.x);
-    maxY = Math.max(maxY, point.y);
-  }
-  return { x: minX - pad, y: minY - pad, w: maxX - minX + pad * 2, h: maxY - minY + pad * 2 };
-}
-
-function fillVelvet(ctx, points, light) {
-  if (!look || points.length < 3) return;
-  const box = boundsOf(points, 12);
-  ctx.save();
-  polyPath(ctx, points);
-  ctx.clip();
-  ctx.drawImage(look.velvet, box.x, box.y, box.w, box.h);
-  const shade = ctx.createLinearGradient(box.x, box.y, box.x, box.y + box.h);
-  shade.addColorStop(0, "rgb(236,236,236)");
-  shade.addColorStop(0.42, "rgb(176,176,176)");
-  shade.addColorStop(1, "rgb(92,78,78)");
-  ctx.globalCompositeOperation = "multiply";
-  ctx.fillStyle = shade;
-  ctx.fillRect(box.x, box.y, box.w, box.h);
-  const exposure = Math.round(128 + clamp(light, 0.15, 1) * 110);
-  ctx.fillStyle = `rgb(${exposure},${exposure},${exposure})`;
-  ctx.fillRect(box.x, box.y, box.w, box.h);
-  ctx.restore();
-}
-
-function ribbon(a, b, w0, w1) {
-  const d = unit(sub(b, a));
-  const n = { x: -d.y, y: d.x };
-  return [
-    add(a, mul(n, w0 * 0.5)),
-    add(b, mul(n, w1 * 0.5)),
-    add(b, mul(n, -w1 * 0.5)),
-    add(a, mul(n, -w0 * 0.5)),
-  ];
-}
-
-function densify(points, step) {
-  const out = [];
-  for (let i = 0; i < points.length - 1; i += 1) {
-    const count = Math.max(1, Math.round(dist(points[i], points[i + 1]) / step));
-    for (let k = 0; k < count; k += 1) out.push(lerp(points[i], points[i + 1], k / count));
-  }
-  out.push(points[points.length - 1]);
-  return out;
-}
-
-function stampFur(ctx, points, radius) {
-  if (!look) return;
-  const samples = densify(points, Math.max(8, radius * 0.72));
-  for (let i = 0; i < samples.length; i += 1) {
-    const size = radius * (1.85 + (i % 3) * 0.18);
-    const point = samples[i];
-    ctx.drawImage(look.tuft, point.x - size / 2, point.y - size / 2, size, size);
-  }
-}
-
-function drawSleeve(ctx, shoulder, elbow, wrist, width, light, outward) {
-  if (!elbow) return;
-  const elbowP = add(elbow, mul(outward, width * 0.45));
-  const wristP = wrist ? add(wrist, mul(outward, width * 0.55)) : null;
-  fillVelvet(ctx, ribbon(shoulder, elbowP, width, width * 0.84), light);
-  const cuffAt = wristP && dist(elbowP, wristP) > width * 0.35 ? wristP : elbowP;
-  if (cuffAt !== elbowP) fillVelvet(ctx, ribbon(elbowP, cuffAt, width * 0.8, width * 0.72), light);
-  const dir = unit(sub(cuffAt, shoulder));
-  const n = { x: -dir.y, y: dir.x };
-  stampFur(
-    ctx,
-    [add(cuffAt, mul(n, width * 0.46)), cuffAt, add(cuffAt, mul(n, -width * 0.46))],
-    width * 0.52,
-  );
-}
-
-function jacketPoints(torso) {
-  const { ols, ors, hemL, hemR, neckL, neckR, collar } = torso;
-  return [hemL, ols, neckL, collar, neckR, ors, hemR];
-}
-
-function drawSuit(ctx, torso, light) {
-  const width = clamp(torso.span * 0.22, torso.frame.faceW * 0.22, torso.frame.faceW * 0.48);
-  const body = jacketPoints(torso);
-  ctx.save();
-  ctx.beginPath();
-  ctx.moveTo(torso.hemL.x, torso.hemL.y);
-  ctx.lineTo(torso.ols.x, torso.ols.y);
-  ctx.quadraticCurveTo(torso.neckL.x, torso.neckL.y, torso.collar.x, torso.collar.y);
-  ctx.quadraticCurveTo(torso.neckR.x, torso.neckR.y, torso.ors.x, torso.ors.y);
-  ctx.lineTo(torso.hemR.x, torso.hemR.y);
-  const hem = mid(torso.hemL, torso.hemR);
-  ctx.quadraticCurveTo(
-    hem.x + torso.down.x * torso.span * 0.04,
-    hem.y + torso.down.y * torso.span * 0.04,
-    torso.hemL.x,
-    torso.hemL.y,
-  );
-  ctx.closePath();
-  ctx.clip();
-  const box = boundsOf(body, 20);
-  ctx.drawImage(look.velvet, box.x, box.y, box.w, box.h);
-  const shade = ctx.createLinearGradient(box.x, box.y, box.x + box.w * 0.15, box.y + box.h);
-  shade.addColorStop(0, "rgb(244,236,236)");
-  shade.addColorStop(0.4, "rgb(168,150,150)");
-  shade.addColorStop(1, "rgb(78,62,64)");
-  ctx.globalCompositeOperation = "multiply";
-  ctx.fillStyle = shade;
-  ctx.fillRect(box.x, box.y, box.w, box.h);
-  const exposure = Math.round(130 + clamp(light, 0.12, 1) * 115);
-  ctx.fillStyle = `rgb(${exposure},${Math.round(exposure * 0.96)},${Math.round(exposure * 0.96)})`;
-  ctx.fillRect(box.x, box.y, box.w, box.h);
-  ctx.restore();
-
-  const chest = mid(torso.ls, torso.rs);
-  drawSleeve(ctx, torso.ls, torso.leftArm.elbow, torso.leftArm.wrist, width, light, unit(sub(torso.ls, chest)));
-  drawSleeve(ctx, torso.rs, torso.rightArm.elbow, torso.rightArm.wrist, width, light, unit(sub(torso.rs, chest)));
-
-  const fur = clamp(torso.span * 0.11, 10, torso.frame.faceW * 0.22);
-  stampFur(ctx, [torso.ols, torso.neckL, torso.collar, torso.neckR, torso.ors], fur);
-  const lift = mul(torso.down, -fur * 0.35);
-  stampFur(ctx, [add(torso.hemL, lift), add(hem, lift), add(torso.hemR, lift)], fur * 0.9);
-  const placketTop = lerp(torso.collar, hem, 0.22);
-  const placketBot = lerp(torso.collar, hem, 0.58);
-  stampFur(ctx, [placketTop, mid(placketTop, placketBot), placketBot], fur * 0.42);
-
-  const beltL = lerp(torso.ols, torso.hemL, 0.6);
-  const beltR = lerp(torso.ors, torso.hemR, 0.6);
-  const center = mid(beltL, beltR);
-  const angle = Math.atan2(beltR.y - beltL.y, beltR.x - beltL.x);
-  const length = dist(beltL, beltR) * 0.9;
-  const height = clamp(dist(mid(torso.ols, torso.ors), hem) * 0.1, 8, torso.frame.faceW * 0.22);
-  ctx.save();
-  ctx.translate(center.x, center.y);
-  ctx.rotate(angle);
-  const leather = ctx.createLinearGradient(0, -height, 0, height);
-  leather.addColorStop(0, "#3a342f");
-  leather.addColorStop(0.45, "#161311");
-  leather.addColorStop(1, "#2a241f");
-  ctx.fillStyle = leather;
-  ctx.beginPath();
-  ctx.roundRect?.(-length / 2, -height / 2, length, height, height * 0.35);
-  if (!ctx.roundRect) {
-    ctx.rect(-length / 2, -height / 2, length, height);
-  }
-  ctx.fill();
-  const buckleW = height * 2.15;
-  const buckleH = height * 1.7;
-  ctx.drawImage(look.buckle, -buckleW / 2, -buckleH / 2, buckleW, buckleH);
-  ctx.restore();
-}
-
 function beardPoints(face, frame) {
   const chin = face[152];
   const [mouthL, mouthR] = ordered(face[61], face[291]);
@@ -392,24 +134,35 @@ function beardPoints(face, frame) {
   return pts;
 }
 
+function softBlob(ctx, x, y, rx, ry, rotation, inner) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rotation);
+  ctx.scale(rx, ry);
+  const shade = ctx.createRadialGradient(0, 0, 0.15, 0, 0, 1);
+  shade.addColorStop(0, inner);
+  shade.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = shade;
+  ctx.beginPath();
+  ctx.arc(0, 0, 1, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
 function drawBeard(ctx, face, frame) {
   const dest = beardPoints(face, frame);
   if (!dest) return;
   const chin = face[152];
-  ctx.save();
-  ctx.filter = `blur(${Math.max(3, frame.faceW * 0.035)}px)`;
-  ctx.fillStyle = "rgba(20, 12, 10, 0.32)";
-  ctx.beginPath();
-  ctx.ellipse(
+  softBlob(
+    ctx,
     chin.x + frame.down.x * frame.faceH * 0.22,
     chin.y + frame.down.y * frame.faceH * 0.22,
-    frame.faceW * 0.46,
-    frame.faceH * 0.16,
+    frame.faceW * 0.5,
+    frame.faceH * 0.2,
     frame.roll,
-    0,
-    Math.PI * 2,
+    "rgba(20, 12, 10, 0.34)",
   );
-  ctx.fill();
+  ctx.save();
   ctx.restore();
   drawMesh(ctx, look.beard, look.beardSrc, dest, look.beardTris);
 }
@@ -455,25 +208,17 @@ function drawHat(ctx, face, frame) {
   ctx.save();
   ctx.translate(anchor.x, anchor.y);
   ctx.rotate(frame.roll);
-  ctx.filter = `blur(${Math.max(2, frame.faceW * 0.03)}px)`;
-  ctx.fillStyle = "rgba(30, 10, 10, 0.28)";
-  ctx.beginPath();
-  ctx.ellipse(0, frame.faceW * 0.04, hatW * 0.34, frame.faceW * 0.055, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.filter = "none";
+  softBlob(ctx, 0, frame.faceW * 0.05, hatW * 0.36, frame.faceW * 0.07, 0, "rgba(30, 10, 10, 0.4)");
   ctx.scale(narrow, 1);
   ctx.drawImage(look.hat, -hatW * ax, -hatH * ay, hatW, hatH);
   ctx.restore();
   return { anchor, hatW, hatH, furBottomY, eyeY: frame.eyeMid.y, faceH: frame.faceH, faceW: frame.faceW };
 }
 
-export function drawPerson(ctx, face, pose, bounds) {
-  if (!look || !face?.[10] || !face?.[152] || !face?.[33] || !face?.[263]) return null;
+export function drawPerson(ctx, face) {
+  if (!look || !face?.[10] || !face?.[152] || !face?.[1]) return null;
   const frame = faceFrame(face);
   if (!frame) return null;
-  const light = bounds.light ?? 0.55;
-  const torso = resolveTorso(face, pose, bounds);
-  if (torso) drawSuit(ctx, torso, light);
   drawBeard(ctx, face, frame);
   const mustache = drawMustache(ctx, face, frame);
   const hat = drawHat(ctx, face, frame);
@@ -485,6 +230,5 @@ export function drawPerson(ctx, face, pose, bounds) {
     lip: face[13],
     chin: face[152],
     nose: face[1] || face[10],
-    usedPose: Boolean(torso?.usedPose),
   };
 }

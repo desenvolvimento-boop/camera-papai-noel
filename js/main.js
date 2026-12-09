@@ -1,12 +1,10 @@
-import { FACE_IDS, POSE_IDS, drawPerson, loadLook } from "./santa.js";
+import { FACE_IDS, drawPerson, loadLook } from "./santa.js";
 import { PointSmoother } from "./euro.js";
 import { Snow } from "./snow.js";
 
-const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm";
-const FACE_MODEL =
-  "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
-const POSE_MODEL =
-  "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
+const DETECT_MAX_WIDTH = 1280;
+const TRACK_MATCH = 0.16;
+const TRACK_GRACE = 1.1;
 
 const params = new URLSearchParams(location.search);
 const debug = params.has("debug");
@@ -28,11 +26,8 @@ const flash = document.querySelector("#flash");
 
 const ctx = canvas.getContext("2d", { alpha: false });
 let cover = { dx: 0, dy: 0, dw: 1, dh: 1 };
-let sceneLight = 0.62;
-let lightTick = 0;
 const snow = new Snow(window.matchMedia("(prefers-reduced-motion: reduce)").matches);
 
-let visionApi = null;
 let engine = null;
 let modelsPromise = null;
 let rebuilding = false;
@@ -41,10 +36,6 @@ let running = false;
 let starting = false;
 let tracks = [];
 let nextTrackId = 1;
-let faceClock = -1;
-let poseClock = -1;
-let poseTick = 0;
-let lastPoseResult = null;
 let lastDetectAt = 0;
 let lastMediaTime = -1;
 let sawPersonAt = 0;
@@ -123,66 +114,102 @@ async function openCamera() {
   }
 }
 
-function bump(clock, now) {
-  const ts = Math.max(Math.round(now), clock + 1);
-  return ts;
-}
+let worker = null;
+let workerReady = false;
+let framePending = false;
+let boxTick = 0;
 
-async function loadVision() {
-  if (!visionApi) {
-    try {
-      visionApi = await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/+esm");
-    } catch {
-      throw new Error("cdn");
-    }
+function applyDetections(message) {
+  const landmarks = message.faces || [];
+  const detections = landmarks
+    .map((points) => ({ landmarks: points, center: faceCenter(points), kind: "mesh" }))
+    .filter((det) => det.center);
+  for (const detection of message.boxes || []) {
+    const covered = landmarks.some((points) =>
+      boxContains(detection, faceCenter(points), message.width, message.height),
+    );
+    if (covered) continue;
+    const synthetic = syntheticFace(detection, message.width, message.height);
+    const center = faceCenter(synthetic);
+    if (!center) continue;
+    const nearMesh = detections.some(
+      (det) => det.kind === "mesh" && Math.hypot(det.center.x - center.x, det.center.y - center.y) < 0.12,
+    );
+    if (nearMesh) continue;
+    detections.push({ landmarks: synthetic, center, kind: "box" });
   }
-  return visionApi;
+  updateTracks(detections, performance.now() / 1000);
+  debugState.detectMs = message.ms || 0;
+  debugState.detectW = message.width || 0;
+  debugState.detectH = message.height || 0;
+  debugState.meshCount = message.meshCount || 0;
+  debugState.boxCount = message.boxCount || 0;
+  debugState.boxDebug = message.boxDebug || [];
+  debugState.faceDebug = message.faceDebug || [];
+  if (message.boxes?.[0]) debugState.sampleBox = message.boxes[0];
 }
 
-async function buildEngine(delegate) {
-  const { FilesetResolver, FaceLandmarker, PoseLandmarker } = await loadVision();
-  const vision = await FilesetResolver.forVisionTasks(WASM);
-  const face = await FaceLandmarker.createFromOptions(vision, {
-    baseOptions: { modelAssetPath: FACE_MODEL, delegate },
-    runningMode: "VIDEO",
-    numFaces: 3,
-    outputFaceBlendshapes: false,
-    outputFacialTransformationMatrixes: false,
-    minFaceDetectionConfidence: 0.35,
-    minFacePresenceConfidence: 0.35,
-    minTrackingConfidence: 0.35,
-  });
-  const pose = await PoseLandmarker.createFromOptions(vision, {
-    baseOptions: { modelAssetPath: POSE_MODEL, delegate },
-    runningMode: "VIDEO",
-    numPoses: 3,
-    minPoseDetectionConfidence: 0.5,
-    minPosePresenceConfidence: 0.5,
-    minTrackingConfidence: 0.5,
-  });
-  return { face, pose, delegate };
+function spawnWorker(delegate) {
+  worker = new Worker("js/detect-worker.js", { type: "module" });
+  worker.onerror = (event) => {
+    console.warn("worker", event.message || event);
+  };
+  worker.onmessage = (event) => {
+    const message = event.data;
+    if (message.type === "log") {
+      console.info("worker", message.message);
+      return;
+    }
+    if (message.type === "ready") {
+      workerReady = true;
+      engine = { delegate: message.delegate, worker: true, face: { close() {} }, boxes: null };
+      debugState.delegate = message.delegate;
+      debugState.ready = true;
+      setModelNote("Tudo pronto. Pode ligar a câmera.");
+      return;
+    }
+    if (message.type === "faces") {
+      framePending = false;
+      applyDetections(message);
+      if (running) scheduleDetect();
+      return;
+    }
+    if (message.type === "error") {
+      window.__bootError = message.message + "\n" + (message.stack || "");
+      console.error("BOOT", message.message);
+      framePending = false;
+      if (!workerReady && delegate === "GPU") {
+        worker.terminate();
+        spawnWorker("CPU");
+      }
+    }
+  };
+  worker.postMessage({ type: "init", delegate, skipDetector: params.has("mesh") });
 }
 
 function loadModels() {
   if (!modelsPromise) {
-    modelsPromise = (async () => {
-      setModelNote("Carregando o efeito…");
+    setModelNote("Carregando o efeito…");
+    modelsPromise = new Promise((resolve, reject) => {
+      const timer = setInterval(() => {
+        if (workerReady) {
+          clearInterval(timer);
+          resolve(engine);
+        }
+      }, 50);
+      setTimeout(() => {
+        if (!workerReady) {
+          clearInterval(timer);
+          reject(new Error("timeout"));
+        }
+      }, 20000);
       try {
-        engine = await Promise.race([
-          buildEngine("GPU"),
-          new Promise((_, reject) => {
-            setTimeout(() => reject(new Error("GPU demorou demais")), 12000);
-          }),
-        ]);
+        spawnWorker("GPU");
       } catch (err) {
-        console.warn("GPU indisponível, usando CPU.", err);
-        engine = await buildEngine("CPU");
+        clearInterval(timer);
+        reject(err);
       }
-      debugState.delegate = engine.delegate;
-      debugState.ready = true;
-      setModelNote("Tudo pronto. Pode ligar a câmera.");
-      return engine;
-    })().catch((err) => {
+    }).catch((err) => {
       modelsPromise = null;
       debugState.ready = false;
       setModelNote("Não conseguimos carregar o efeito. Confira a internet e atualize a página.");
@@ -192,20 +219,21 @@ function loadModels() {
   return modelsPromise;
 }
 
-async function fallbackToCpu() {
-  if (rebuilding || !engine || engine.delegate === "CPU") return;
+function fallbackToCpu() {
+  if (rebuilding || engine?.delegate === "CPU") return;
   rebuilding = true;
+  workerReady = false;
+  framePending = false;
+  worker?.terminate();
   setStatus("Ajustando o efeito para este aparelho…");
-  try {
-    engine.face.close?.();
-    engine.pose.close?.();
-    faceClock = -1;
-    poseClock = -1;
-    engine = await buildEngine("CPU");
-    debugState.delegate = "CPU";
-  } finally {
-    rebuilding = false;
-  }
+  spawnWorker("CPU");
+  const wait = setInterval(() => {
+    if (workerReady) {
+      clearInterval(wait);
+      rebuilding = false;
+      setStatus("");
+    }
+  }, 50);
 }
 
 function fitCover(w, h) {
@@ -233,20 +261,65 @@ function project(points) {
   return out;
 }
 
-function sampleLight(face) {
-  lightTick += 1;
-  if (lightTick % 8 !== 0 || !face) return;
-  const cheek = face[234] || face[454];
-  if (!cheek) return;
-  const x = Math.max(0, Math.min(canvas.width - 2, Math.round(cheek.x)));
-  const y = Math.max(0, Math.min(canvas.height - 2, Math.round(cheek.y)));
-  try {
-    const pixel = ctx.getImageData(x, y, 1, 1).data;
-    const lum = (pixel[0] + pixel[1] + pixel[2]) / (3 * 255);
-    sceneLight = sceneLight * 0.65 + lum * 0.35;
-  } catch {
-    /* keep the previous exposure */
-  }
+function normKeypoint(point, imageW, imageH) {
+  if (!point) return null;
+  const pixel = point.x > 1.5 || point.y > 1.5;
+  return {
+    x: pixel ? point.x / imageW : point.x,
+    y: pixel ? point.y / imageH : point.y,
+  };
+}
+
+function syntheticFace(detection, imageW, imageH) {
+  const box = detection.boundingBox || {};
+  const width = imageW || 1;
+  const height = imageH || 1;
+  const originX = (box.originX ?? 0) / width;
+  const originY = (box.originY ?? 0) / height;
+  const boxW = (box.width ?? width * 0.2) / width;
+  const boxH = (box.height ?? height * 0.2) / height;
+  const keypoints = detection.keypoints || [];
+  const eyeA = normKeypoint(keypoints[0], width, height);
+  const eyeB = normKeypoint(keypoints[1], width, height);
+  const noseKp = normKeypoint(keypoints[2], width, height);
+  const mouthKp = normKeypoint(keypoints[3], width, height);
+  const eyeGap = eyeA && eyeB ? Math.hypot(eyeA.x - eyeB.x, eyeA.y - eyeB.y) : 0;
+  const eyesOk = eyeGap > boxW * 0.18 && eyeGap < boxW * 0.7;
+  const nose = eyesOk && noseKp ? noseKp : { x: originX + boxW / 2, y: originY + boxH * 0.58 };
+  const mouth = eyesOk && mouthKp ? mouthKp : { x: nose.x, y: originY + boxH * 0.74 };
+  const eyeY = eyesOk ? (eyeA.y + eyeB.y) / 2 : originY + boxH * 0.4;
+  const leftEye = eyesOk ? (eyeA.x < eyeB.x ? eyeA : eyeB) : { x: nose.x - boxW * 0.18, y: eyeY };
+  const rightEye = eyesOk ? (eyeA.x < eyeB.x ? eyeB : eyeA) : { x: nose.x + boxW * 0.18, y: eyeY };
+  const point = (x, y) => ({ x, y, z: 0 });
+  return {
+    1: point(nose.x, nose.y),
+    2: point(nose.x, (nose.y + mouth.y) / 2),
+    10: point(nose.x, originY + boxH * 0.06),
+    9: point(nose.x, eyeY - boxH * 0.08),
+    13: point(mouth.x, mouth.y - boxH * 0.015),
+    14: point(mouth.x, mouth.y + boxH * 0.03),
+    0: point(mouth.x, mouth.y),
+    17: point(mouth.x, mouth.y + boxH * 0.07),
+    33: point(leftEye.x, leftEye.y),
+    263: point(rightEye.x, rightEye.y),
+    61: point(mouth.x - boxW * 0.12, mouth.y),
+    291: point(mouth.x + boxW * 0.12, mouth.y),
+    152: point(mouth.x, Math.min(originY + boxH * 0.98, mouth.y + boxH * 0.2)),
+    234: point(originX + boxW * 0.08, originY + boxH * 0.55),
+    454: point(originX + boxW * 0.92, originY + boxH * 0.55),
+  };
+}
+
+function boxContains(detection, point, imageW, imageH) {
+  const box = detection.boundingBox;
+  if (!box || !point) return false;
+  const x = box.originX / imageW;
+  const y = box.originY / imageH;
+  const w = box.width / imageW;
+  const h = box.height / imageH;
+  const padX = w * 0.25;
+  const padY = h * 0.25;
+  return point.x >= x - padX && point.x <= x + w + padX && point.y >= y - padY && point.y <= y + h + padY;
 }
 
 function faceCenter(landmarks) {
@@ -254,45 +327,47 @@ function faceCenter(landmarks) {
   return n ? { x: n.x, y: n.y } : null;
 }
 
-function matchPose(landmarks, poses, used) {
-  const center = faceCenter(landmarks);
-  if (!center || !poses?.length) return null;
-  const cheekL = landmarks[234];
-  const cheekR = landmarks[454];
-  const faceW = cheekL && cheekR ? Math.hypot(cheekR.x - cheekL.x, cheekR.y - cheekL.y) : 0.12;
-  const limit = Math.max(0.07, faceW * 0.9);
-  let best = null;
-  let bestD = limit;
-  for (const pose of poses) {
-    if (!pose || used.has(pose)) continue;
-    const nose = pose[0];
-    if (!nose) continue;
-    const d = Math.hypot(nose.x - center.x, nose.y - center.y);
-    if (d < bestD) {
-      best = pose;
-      bestD = d;
-    }
-  }
-  return best;
+function predictedCenter(track, time) {
+  if (!track.center) return null;
+  const dt = Math.min(0.08, Math.max(0, time - (track.time || time)));
+  const vx = track.centerVel?.x || 0;
+  const vy = track.centerVel?.y || 0;
+  return { x: track.center.x + vx * dt, y: track.center.y + vy * dt };
 }
 
-function updateTracks(faceResult, poseResult, time) {
-  const faces = faceResult?.faceLandmarks || [];
-  const poses = poseResult?.landmarks || poseResult?.poseLandmarks || [];
-  debugState.faces = faces.length;
-  debugState.poses = poses.length;
+function rememberVelocity(track, nextFace, nextCenter, time) {
+  const dt = track.time == null ? 0 : time - track.time;
+  if (dt > 1e-3 && track.face && track.center) {
+    const vel = {};
+    for (const id of FACE_IDS) {
+      const before = track.face[id];
+      const after = nextFace[id];
+      if (!before || !after) continue;
+      vel[id] = { x: (after.x - before.x) / dt, y: (after.y - before.y) / dt };
+    }
+    track.vel = vel;
+    track.centerVel = {
+      x: (nextCenter.x - track.center.x) / dt,
+      y: (nextCenter.y - track.center.y) / dt,
+    };
+  }
+  track.face = nextFace;
+  track.center = nextCenter;
+  track.time = time;
+  track.seenAt = time;
+}
 
-  const detections = faces
-    .map((landmarks) => ({ landmarks, center: faceCenter(landmarks) }))
-    .filter((d) => d.center);
-
+function updateTracks(detections, time) {
+  debugState.faces = detections.length;
   const pairs = [];
   for (const det of detections) {
     for (const track of tracks) {
+      const center = predictedCenter(track, time) || track.center;
+      if (!center) continue;
       pairs.push({
         det,
         track,
-        d: Math.hypot(track.center.x - det.center.x, track.center.y - det.center.y),
+        d: Math.hypot(center.x - det.center.x, center.y - det.center.y),
       });
     }
   }
@@ -300,92 +375,39 @@ function updateTracks(faceResult, poseResult, time) {
   const usedDet = new Set();
   const usedTrack = new Set();
   for (const pair of pairs) {
-    if (pair.d > 0.2 || usedDet.has(pair.det) || usedTrack.has(pair.track)) continue;
+    if (pair.d > TRACK_MATCH || usedDet.has(pair.det) || usedTrack.has(pair.track)) continue;
+    if (pair.track.kind === "mesh" && pair.det.kind === "box") continue;
+    if (pair.track.kind === "box" && pair.det.kind === "mesh") {
+      pair.track.faceSmooth = new PointSmoother(FACE_IDS);
+    }
     usedDet.add(pair.det);
     usedTrack.add(pair.track);
-    applyDetection(pair.track, pair.det, poses, time);
+    const smoothed = pair.track.faceSmooth.smooth(pair.det.landmarks, time);
+    pair.track.kind = pair.det.kind;
+    pair.track.hits = (pair.track.hits || 0) + 1;
+    rememberVelocity(pair.track, smoothed, pair.det.center, time);
   }
   for (const det of detections) {
     if (usedDet.has(det)) continue;
     const track = {
       id: nextTrackId++,
       center: det.center,
-      miss: 0,
-      poseMiss: 0,
       face: null,
-      pose: null,
+      vel: null,
+      centerVel: { x: 0, y: 0 },
+      time: null,
+      seenAt: time,
       faceSmooth: new PointSmoother(FACE_IDS),
-      poseSmooth: new PointSmoother(POSE_IDS),
+      kind: det.kind,
+      hits: 1,
     };
+    const smoothed = track.faceSmooth.smooth(det.landmarks, time);
+    rememberVelocity(track, smoothed, det.center, time);
     tracks.push(track);
     usedTrack.add(track);
-    applyDetection(track, det, poses, time);
   }
-  for (const track of tracks) {
-    if (!usedTrack.has(track)) track.miss += 1;
-  }
-  tracks = tracks.filter((track) => track.miss < 8);
+  tracks = tracks.filter((track) => usedTrack.has(track) || time - track.seenAt < TRACK_GRACE);
   debugState.tracks = tracks.length;
-}
-
-function applyDetection(track, det, poses, time) {
-  track.miss = 0;
-  track.center = det.center;
-  track._det = det;
-  track.face = track.faceSmooth.smooth(det.landmarks, time);
-  const used = applyDetection.used || (applyDetection.used = new Set());
-  const pose = matchPose(det.landmarks, poses, used);
-  if (pose) {
-    used.add(pose);
-    track.pose = track.poseSmooth.smooth(pose, time);
-    track.poseMiss = 0;
-  } else {
-    track.poseMiss += 1;
-    if (track.poseMiss > 10) track.pose = null;
-  }
-}
-
-function beginPoseAssignment() {
-  applyDetection.used = new Set();
-}
-
-const detectCanvas = document.createElement("canvas");
-const detectCtx = detectCanvas.getContext("2d", { alpha: false });
-
-function detectionSource() {
-  const vw = video.videoWidth;
-  const vh = video.videoHeight;
-  if (!vw || !vh) return video;
-  const scale = Math.min(1, 640 / vw);
-  const dw = Math.max(2, Math.round(vw * scale));
-  const dh = Math.max(2, Math.round(vh * scale));
-  if (detectCanvas.width !== dw || detectCanvas.height !== dh) {
-    detectCanvas.width = dw;
-    detectCanvas.height = dh;
-  }
-  detectCtx.drawImage(video, 0, 0, dw, dh);
-  return detectCanvas;
-}
-
-function runDetect(now) {
-  const media = video.currentTime || 0;
-  const mediaMoved = media !== lastMediaTime;
-  const stale = now - lastDetectAt > 70;
-  if (!mediaMoved && !stale) return;
-  lastMediaTime = media;
-  lastDetectAt = now;
-  const started = performance.now();
-  const source = detectionSource();
-  faceClock = bump(faceClock, now);
-  const faces = engine.face.detectForVideo(source, faceClock);
-  poseTick += 1;
-  if (poseTick % 3 === 0 || !lastPoseResult) {
-    poseClock = bump(poseClock, now);
-    lastPoseResult = engine.pose.detectForVideo(source, poseClock);
-  }
-  beginPoseAssignment();
-  updateTracks(faces, lastPoseResult, now / 1000);
-  debugState.detectMs = performance.now() - started;
 }
 
 function resizeCanvas() {
@@ -426,26 +448,26 @@ function render(now) {
     photoBtn.disabled = false;
   }
 
-  const bounds = { w, h, light: sceneLight };
+  const nowSec = now / 1000;
   const people = [];
   for (const track of tracks) {
-    if (!track.face) continue;
-    const face = project(track.face);
-    const pose = track.pose ? project(track.pose) : null;
+    if ((track.hits || 0) < 2) continue;
+    const source = faceForRender(track, nowSec);
+    if (!source) continue;
+    const face = project(source);
     const cheekL = face[234];
     const cheekR = face[454];
     const depth = cheekL && cheekR ? Math.hypot(cheekR.x - cheekL.x, cheekR.y - cheekL.y) : 0;
-    people.push({ face, pose, depth });
+    people.push({ face, depth });
   }
-  if (people.length) sampleLight(people[people.length - 1].face);
   people.sort((a, b) => a.depth - b.depth);
   let primary = null;
   for (const person of people) {
-    const info = drawPerson(ctx, person.face, person.pose, bounds);
+    const info = drawPerson(ctx, person.face);
     if (info && (!primary || person.depth > (primary.depth || 0))) {
       primary = { ...info, depth: person.depth };
     }
-    if (showPoints) drawDebugPoints(person.face, person.pose);
+    if (showPoints) drawDebugPoints(person.face);
   }
   debugState.nose = primary?.nose || null;
   debugState.anchor = primary?.anchor || null;
@@ -456,19 +478,20 @@ function render(now) {
   debugState.chin = primary?.chin || null;
   debugState.video = { w: video.videoWidth || 0, h: video.videoHeight || 0 };
   debugState.cover = { ...cover };
-  debugState.usedPose = Boolean(primary?.usedPose);
+  debugState.usedPose = false;
 
   snow.update(dt);
   snow.draw(ctx);
+  if (debug) drawFps();
 
-  if (people.length) {
+  if (people.length || tracks.some((track) => (track.hits || 0) >= 1)) {
     sawPersonAt = now;
     emptySince = 0;
     if (engine) setStatus("");
   } else if (engine && !rebuilding && video.readyState >= 2) {
     if (!emptySince) emptySince = now;
     if (now - emptySince > 900) {
-      setStatus("Ninguém na frente da câmera ainda. Entre no quadro, com o rosto e os ombros à vista.");
+      setStatus("Ninguém na frente da câmera ainda. Entre no quadro.");
     }
   }
 
@@ -480,42 +503,76 @@ function render(now) {
   }
 }
 
-function drawDebugPoints(face, pose) {
+function faceForRender(track, time) {
+  if (!track.face) return null;
+  const dt = Math.min(0.05, Math.max(0, time - (track.time || time)));
+  if (dt < 0.001 || !track.vel) return track.face;
+  const out = {};
+  for (const key of Object.keys(track.face)) {
+    const point = track.face[key];
+    const velocity = track.vel[key];
+    out[key] = velocity
+      ? { ...point, x: point.x + velocity.x * dt, y: point.y + velocity.y * dt }
+      : point;
+  }
+  return out;
+}
+
+function drawDebugPoints(face) {
   ctx.save();
   ctx.fillStyle = "rgba(0, 220, 255, 0.9)";
   for (const key of Object.keys(face)) {
-    const p = face[key];
-    ctx.fillRect(p.x - 1.5, p.y - 1.5, 3, 3);
-  }
-  if (pose) {
-    ctx.fillStyle = "rgba(255, 220, 0, 0.95)";
-    for (const key of Object.keys(pose)) {
-      const p = pose[key];
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    const point = face[key];
+    ctx.fillRect(point.x - 1.5, point.y - 1.5, 3, 3);
   }
   ctx.restore();
 }
 
-async function frame(now) {
-  if (!running) return;
-  if (engine && !rebuilding && video.readyState >= 2) {
-    try {
-      runDetect(now);
-    } catch (err) {
-      console.warn(err);
-      if (engine.delegate === "GPU") await fallbackToCpu();
-    }
-  }
-  render(now);
+function drawFps() {
+  const label = `${debugState.fps} fps · detecção ${Math.round(debugState.detectMs)} ms · ${debugState.faces} rostos`;
+  ctx.save();
+  ctx.font = "600 16px Outfit, Segoe UI, sans-serif";
+  const width = ctx.measureText(label).width + 20;
+  ctx.fillStyle = "rgba(12, 6, 8, 0.72)";
+  ctx.fillRect(canvas.width - width - 16, 14, width, 32);
+  ctx.fillStyle = "#fff6ea";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, canvas.width - width - 6, 30);
+  ctx.restore();
 }
 
 function loop(now) {
-  frame(now).finally(() => {
-    if (running) requestAnimationFrame(loop);
-  });
+  render(now);
+  if (running) requestAnimationFrame(loop);
+}
+
+let detectQueued = false;
+function scheduleDetect() {
+  if (!running || detectQueued || framePending || !workerReady || video.readyState < 2) {
+    if (running) setTimeout(scheduleDetect, 20);
+    return;
+  }
+  detectQueued = true;
+  const scale = Math.min(1, DETECT_MAX_WIDTH / video.videoWidth);
+  const width = Math.max(2, Math.round(video.videoWidth * scale));
+  const height = Math.max(2, Math.round(video.videoHeight * scale));
+  createImageBitmap(video, { resizeWidth: width, resizeHeight: height, resizeQuality: "low" })
+    .then((bitmap) => {
+      detectQueued = false;
+      if (!running || !workerReady) {
+        bitmap.close();
+        return;
+      }
+      framePending = true;
+      boxTick += 1;
+      worker.postMessage({ type: "frame", bitmap, withBoxes: boxTick % 2 === 0 }, [bitmap]);
+    })
+    .catch((err) => {
+      detectQueued = false;
+      framePending = false;
+      console.warn(err);
+      if (running) setTimeout(scheduleDetect, 40);
+    });
 }
 
 function stopCamera() {
@@ -523,7 +580,6 @@ function stopCamera() {
   photoReady = false;
   photoBtn.disabled = true;
   tracks = [];
-  lastPoseResult = null;
   lastMediaTime = -1;
   emptySince = 0;
   if (stream) {
@@ -557,6 +613,7 @@ async function startCamera() {
     running = true;
     lastRender = performance.now();
     requestAnimationFrame(loop);
+    scheduleDetect();
     try {
       await loadModels();
     } catch {
